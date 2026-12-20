@@ -27,7 +27,7 @@ function page() {
       '<script src="stubs.js"></script><script src="script.js"></script><script src="driver.js"></script>');
 }
 
-test("hostile values are shown as text on every screen and never run", {
+test("page behaviour in Chrome: hostile values stay text, admin access is guarded", {
   skip: CHROME ? false : "Chrome not found. Set CHROME_PATH to run the browser checks",
   timeout: 90_000,
 }, async () => {
@@ -65,7 +65,7 @@ test("hostile values are shown as text on every screen and never run", {
     const { results, failures, xss } = await finished;
     assert.deepEqual(failures, []);
     assert.equal(xss, null);
-    assert.ok(results.length >= 30, `only ${results.length} checks ran`);
+    assert.ok(results.length >= 38, `only ${results.length} checks ran`);
   } finally {
     clearTimeout(timer);
     chrome.kill();

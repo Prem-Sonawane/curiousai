@@ -86,8 +86,20 @@ async function run() {
     $("btnVerifyOTP").click();
     await wait(20);
     check(!$("waitingScreen").classList.contains("hidden"), "waiting screen not shown");
+    check(ops.join() === "sendOTP,get sessionRequests/u1,set sessionRequests/u1", `request flow: ${ops}`);
     check($("waitDetails").textContent.includes(PAYLOADS.img) && $("waitDetails").textContent.includes(PAYLOADS.breakout), "waiting details");
     $("waitingScreen").classList.add("hidden");
+  });
+
+  await record("returning student keeps the stored request", async () => {
+    ops.length = 0;
+    $("waitingScreen").classList.add("hidden");
+    docs.sessionRequests = [{ id: "u1", data: { ...request("Stored"), status: "approved" } }];
+    S.name = "Typed";
+    await createSessionRequest("u1");
+    check(ops.join() === "get sessionRequests/u1", `must not write: ${ops}`);
+    check(S.name === "Stored" && !$("waitingScreen").classList.contains("hidden"), "stored details not shown");
+    docs.sessionRequests = [];
   });
 
   await surface("waiting screen", (v) => { S.name = S.phone = S.city = v; showWaitingScreen("u1"); return $("waitDetails"); }, { times: 3 });
@@ -191,7 +203,77 @@ async function run() {
     return $("aptScoreGrid");
   }, { times: 6, expected: () => "0%" }); // five scores and the overall line
 
-  // ---- Admin ----
+  // ---- Admin access ----
+  $("dashboard").classList.add("hidden");
+  const visible = (id) => !$(id).classList.contains("hidden");
+  const login = async (uid, password = "correct") => {
+    ops.length = 0;
+    $("btnAdminLogin").click();
+    $("adminUser").value = uid; $("adminPass").value = password;
+    $("btnAdminSubmit").click();
+    await wait(10);
+  };
+  docs.admins = [{ id: "boss", data: {} }];
+  docs.completedSessions = [{ id: "s1", data: session("Private") }];
+  docs.sessionRequests = [{ id: "r1", data: request("Private", "pending") }, { id: "r2", data: request("Private", "approved") }];
+  const noStudentData = () => !$("adminDashboard").textContent.includes("Private");
+  const blocked = (why) => check(!visible("adminDashboard") && noStudentData() && _adminUid === null, why);
+
+  await record("admin: blocked without sign-in", async () => {
+    check(await openAdminDashboard() === false, "opened without a user");
+    blocked("signed out");
+    $("adminDashboard").classList.remove("hidden"); // as if un-hidden from the browser console
+    renderAdminDashboard();
+    blocked("un-hidden by hand");
+  });
+  await record("admin: wrong password", async () => {
+    await login("boss", "wrong");
+    blocked("wrong password");
+    check($("adminErr").textContent.startsWith("Invalid credentials"), "message");
+  });
+  await record("admin: valid account that is not on the allowlist", async () => {
+    await login("admin@example.invalid");
+    blocked("not on the allowlist");
+    check(ops.join() === "get admins/admin@example.invalid,signOut", `ops: ${ops}`);
+    check($("adminErr").textContent === "This account does not have admin access.", "message");
+    check(!$("btnAdminSubmit").disabled && $("adminPass").value === "", "form not reset");
+  });
+  await record("admin: allowlist check fails", async () => {
+    for (const [code, message] of [["unavailable", "Could not check admin access"], ["permission-denied", "This account does not have"]]) {
+      globalThis.readError = Object.assign(new Error(code), { code });
+      await login("boss");
+      blocked(code);
+      check($("adminErr").textContent.startsWith(message) && fbAuth.currentUser === null, `${code} message`);
+    }
+    globalThis.readError = null;
+  });
+  await record("admin: allowlisted account opens the dashboard", async () => {
+    await login("boss");
+    check(visible("adminDashboard") && !visible("adminModal") && !noStudentData(), "dashboard did not open");
+    check(!ops.some((o) => o.includes("settings")), "settings were read");
+  });
+  await record("admin: sign-out closes the dashboard and clears student data", async () => {
+    $("btnAdminLogout").click(); await wait(5);
+    blocked("logout");
+    check(ops.includes("signOut") && $("onboarding").style.display === "", "logout");
+    await login("boss");
+    document.querySelector(".adm-card").click();
+    check(visible("dashboard"), "report did not open");
+    switchUser({ uid: "someone-else" }); // account switched in another tab
+    blocked("account switched");
+    check(!visible("dashboard") && !visible("btnBackAdmin"), "open report stayed visible");
+  });
+  await record("admin: access removed while viewing a report", async () => {
+    await login("boss");
+    document.querySelector(".adm-card").click();
+    docs.admins = [];
+    $("btnBackAdmin").click(); await wait(10);
+    blocked("removed from the allowlist");
+    docs.admins = [{ id: "boss", data: {} }];
+  });
+
+  // ---- Admin screens ----
+  await login("boss");
   const admin = (rows) => { docs.completedSessions = rows.map((data, i) => ({ id: `real-${i}`, data })); listenCompletedSessions(); return $("admGrid"); };
   // name, city, stream, age, phone, email
   await surface("admin: student card", (v) => admin([session(v)]), { times: 6 });
@@ -254,10 +336,10 @@ async function run() {
     check($("dsStudentName").textContent === `${v} · ${v}`, "report heading");
     return $("dashContent");
   }, { times: 15 });
-  await record("admin: malformed stored report still opens and back button works", () => {
+  await record("admin: malformed stored report still opens and back button works", async () => {
     openStudentReport({ name: { a: 1 }, ranked: "x", pool: [null], scores: null, reportData: { strengthsIdentified: "x", detailedGuidance: 5, interestProfile: {} } });
-    $("btnBackAdmin").click();
-    check(!$("adminDashboard").classList.contains("hidden"), "back button");
+    $("btnBackAdmin").click(); await wait(10);
+    check(visible("adminDashboard"), "back button");
   });
 
   // ---- PDF ----

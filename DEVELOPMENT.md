@@ -14,7 +14,7 @@ Open http://localhost:8000, fill in every field with made-up values (10-digit ph
 ### What it does
 
 - Validates the form, then replaces name, phone, email and city with fixed fake values. Age is kept.
-- Skips OTP, the session request and the auto-approve setting, and opens the conversation.
+- Skips OTP and the session request, and opens the conversation.
 - Shows the banner "Local development mode — OTP bypassed".
 - Does not sign in to Firebase and does not save the completed session to Firestore.
 

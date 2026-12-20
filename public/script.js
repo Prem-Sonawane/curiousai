@@ -588,7 +588,7 @@ function initOnboarding() {
     const c = cityEl.value.trim();
 
     if (!n) { errEl.textContent = "Name is required."; nameEl.focus(); return false; }
-    if (!a || isNaN(a) || +a < 10 || +a > 20) { errEl.textContent = "Please enter a valid age (10–20)."; ageEl.focus(); return false; }
+    if (!/^(1\d|20)$/.test(a)) { errEl.textContent = "Please enter a valid age (10–20)."; ageEl.focus(); return false; }
     if (!p) { errEl.textContent = "Phone number is required."; phoneEl.focus(); return false; }
     if (!/^\d{10}$/.test(p)) { errEl.textContent = "Enter a valid 10-digit phone number."; phoneEl.focus(); return false; }
     if (!e) { errEl.textContent = "Email ID is required."; emailEl.focus(); return false; }
@@ -631,7 +631,7 @@ function addTestStudentButton(readForm) {
   document.getElementById("obErr").after(btn);
 }
 
-// No Firebase sign-in, no session request, no auto-approve, no Firestore writes.
+// No Firebase sign-in, no session request, no Firestore reads or writes.
 function enterAsTestStudent() {
   if (!IS_LOCAL_DEV) return;
 
@@ -762,11 +762,29 @@ async function verifyOTP() {
 }
 
 /* ═══════════════════════════════════════════════════════════
-   FIREBASE — PART 3: CREATE SESSION REQUEST with AUTO-APPROVE
+   FIREBASE — PART 3: CREATE SESSION REQUEST
+   Students may create one pending request and read it. Only an admin can
+   approve it. firestore.rules enforces this, not this file.
 ═══════════════════════════════════════════════════════════ */
 async function createSessionRequest(uid) {
   try {
-    await fbDb.collection("sessionRequests").doc(uid).set({
+    const ref = fbDb.collection("sessionRequests").doc(uid);
+
+    // A returning student cannot replace their request, so show the stored one,
+    // with the details the admin saw. The waiting screen acts on its status.
+    const existing = await ref.get();
+    if (existing.exists) {
+      const saved = existing.data();
+      S.name  = plain(saved.name)  || S.name;
+      S.age   = plain(saved.age)   || S.age;
+      S.phone = plain(saved.phone) || S.phone;
+      S.email = plain(saved.email) || S.email;
+      S.city  = plain(saved.city)  || S.city;
+      showWaitingScreen(uid);
+      return;
+    }
+
+    await ref.set({
       uid:             uid,
       name:            S.name,
       age:             S.age,
@@ -778,23 +796,7 @@ async function createSessionRequest(uid) {
       rejectionReason: "",
     });
 
-    // Check auto-approve setting
-    const settingsDoc = await fbDb.collection("settings").doc("global").get();
-    const autoApprove = settingsDoc.exists && settingsDoc.data().autoApprove === true;
-    if (autoApprove) {
-      await fbDb.collection("sessionRequests").doc(uid).update({ status: "approved" });
-      console.log("✅ Auto-approved session for", S.name);
-      // Start the app directly
-      document.getElementById("app").classList.remove("hidden");
-      document.getElementById("sbStudent").textContent = S.name;
-      markActive("conversation");
-      setSidebarStep("aptitude","locked");
-      setSidebarStep("professions","locked");
-      setSidebarStep("report","locked");
-      startConversation();
-    } else {
-      showWaitingScreen(uid);
-    }
+    showWaitingScreen(uid);
   } catch(err) {
     console.error("Firestore write error:", err);
     alert("Could not submit your session request. Please check your internet connection and try again.");
@@ -1366,6 +1368,9 @@ function showDashboard() {
   }, 400);
 }
 
+// TEMPORARY: the new firestore.rules deny this write, because no browser may save a
+// report. It fails quietly and the student still sees their report. Replace it with an
+// authenticated server endpoint before deploying the rules (FIRESTORE_MIGRATION.md).
 async function saveSessionToAdmin(reportData) {
   if (S.isTestStudent) return; // local test sessions are never stored
   try {
@@ -2264,27 +2269,6 @@ async function downloadPDF() {
   setTimeout(() => URL.revokeObjectURL(blobUrl), 8000);
 }
 
-/* ═══ AUTO‑APPROVE FUNCTIONS ═══════════════════════════════ */
-async function loadAutoApproveSetting() {
-  try {
-    const doc = await fbDb.collection("settings").doc("global").get();
-    if (doc.exists && doc.data().autoApprove !== undefined) {
-      const toggle = document.getElementById("autoApproveToggle");
-      if (toggle) toggle.checked = doc.data().autoApprove;
-    }
-  } catch (err) {
-    console.warn("Failed to load auto-approve setting:", err);
-  }
-}
-
-async function saveAutoApproveSetting(value) {
-  try {
-    await fbDb.collection("settings").doc("global").set({ autoApprove: value }, { merge: true });
-  } catch (err) {
-    console.error("Failed to save auto-approve setting:", err);
-  }
-}
-
 /* ═══ INIT ════════════════════════════════════════════════ */
 document.addEventListener("DOMContentLoaded",()=>{
   initTheme();
@@ -2512,7 +2496,7 @@ document.addEventListener("DOMContentLoaded",()=>{
 });
 
 /* ═══════════════════════════════════════════════════════════
-   FIREBASE — ADMIN LOGIN & DASHBOARD (UPDATED with auto‑approve)
+   FIREBASE — ADMIN LOGIN & DASHBOARD
 ═══════════════════════════════════════════════════════════ */
 let fbPendingUnsubscribe = null;
 let fbApprovedUnsubscribe = null;
@@ -2521,10 +2505,63 @@ let _approvedDocs = [];
 let _rejectedDocs = [];
 let fbCompletedUnsubscribe = null;
 let _adminSessions = [];
+let _adminUid = null; // set only after the allowlist check passes
+
+/* Admins are the documents in admins/{uid}. This check only decides what the page
+   shows. It is not security: firestore.rules is what protects the data. */
+async function isAllowlistedAdmin(user) {
+  if (!user) return false;
+  try {
+    return (await fbDb.collection("admins").doc(user.uid).get()).exists;
+  } catch (err) {
+    if (err.code === "permission-denied") return false;
+    throw err; // for example offline: access is unknown, so the caller must not continue
+  }
+}
+
+// The only way to show the dashboard. Returns false, and shows nothing, if not allowed.
+async function openAdminDashboard() {
+  const user = fbAuth.currentUser;
+  const allowed = await isAllowlistedAdmin(user);
+  if (!allowed || fbAuth.currentUser?.uid !== user.uid) {
+    closeAdminDashboard();
+    return false;
+  }
+  _adminUid = user.uid;
+  document.getElementById("onboarding").style.display = "none";
+  document.getElementById("adminDashboard").classList.remove("hidden");
+  renderAdminDashboard();
+  return true;
+}
+
+// Stops all listeners and removes student data from the page.
+function closeAdminDashboard() {
+  if (fbPendingUnsubscribe)   { fbPendingUnsubscribe();   fbPendingUnsubscribe   = null; }
+  if (fbApprovedUnsubscribe)  { fbApprovedUnsubscribe();  fbApprovedUnsubscribe  = null; }
+  if (fbRejectedUnsubscribe)  { fbRejectedUnsubscribe();  fbRejectedUnsubscribe  = null; }
+  if (fbCompletedUnsubscribe) { fbCompletedUnsubscribe(); fbCompletedUnsubscribe = null; }
+  _adminUid = null;
+  _adminSessions = [];
+  _approvedDocs = [];
+  _rejectedDocs = [];
+  renderPendingCards([]);
+  updateHistoryCounts();
+  renderHistoryCards();
+  document.getElementById("admGrid").replaceChildren();
+
+  // A student report opened from the dashboard must close too.
+  const backBtn = document.getElementById("btnBackAdmin");
+  if (!backBtn.classList.contains("hidden")) {
+    backBtn.classList.add("hidden");
+    document.getElementById("btnRestart").classList.remove("hidden");
+    document.getElementById("dashboard").classList.add("hidden");
+  }
+  document.getElementById("adminDashboard").classList.add("hidden");
+  document.getElementById("onboarding").style.display = "";
+}
 
 document.addEventListener("DOMContentLoaded", () => {
   const modal     = document.getElementById("adminModal");
-  const admDash   = document.getElementById("adminDashboard");
   const btnLogin  = document.getElementById("btnAdminLogin");
   const btnClose  = document.getElementById("btnAdminClose");
   const btnSubmit = document.getElementById("btnAdminSubmit");
@@ -2532,6 +2569,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const adminErr  = document.getElementById("adminErr");
 
   if (!btnLogin) return;
+
+  // Signing out, or switching account, in any tab closes the dashboard.
+  fbAuth.onAuthStateChanged((user) => {
+    if (_adminUid && user?.uid !== _adminUid) closeAdminDashboard();
+  });
 
   btnLogin.addEventListener("click", () => {
     modal.classList.remove("hidden");
@@ -2547,32 +2589,38 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!email || !password) { adminErr.textContent = "Please enter email and password."; return; }
 
     const btn = document.getElementById("btnAdminSubmit");
+    const resetButton = () => {
+      btn.disabled = false;
+      btn.querySelector("span").textContent = "Access Dashboard";
+    };
     btn.disabled = true;
     btn.querySelector("span").textContent = "Logging in…";
     adminErr.textContent = "";
 
     try {
       await fbAuth.signInWithEmailAndPassword(email, password);
-      adminErr.textContent = "";
-      modal.classList.add("hidden");
-      document.getElementById("onboarding").style.display = "none";
-      admDash.classList.remove("hidden");
-      renderAdminDashboard();
-      // Load auto‑approve setting and attach listener
-      loadAutoApproveSetting();
-      const toggle = document.getElementById("autoApproveToggle");
-      if (toggle) {
-        toggle.addEventListener("change", async (e) => {
-          await saveAutoApproveSetting(e.target.checked);
-        });
-      }
     } catch(err) {
       console.error("Admin login error:", err);
       adminErr.textContent = "Invalid credentials. Please try again.";
       document.getElementById("adminPass").value = "";
+      resetButton();
+      return;
+    }
+
+    try {
+      if (await openAdminDashboard()) {
+        modal.classList.add("hidden");
+      } else {
+        adminErr.textContent = "This account does not have admin access.";
+        await fbAuth.signOut();
+      }
+    } catch(err) {
+      console.error("Admin check failed:", err);
+      adminErr.textContent = "Could not check admin access. Please check your connection and try again.";
+      await fbAuth.signOut().catch(() => {});
     } finally {
-      btn.disabled = false;
-      btn.querySelector("span").textContent = "Access Dashboard";
+      document.getElementById("adminPass").value = "";
+      resetButton();
     }
   }
 
@@ -2582,18 +2630,10 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   btnLogout.addEventListener("click", async () => {
-    if (fbPendingUnsubscribe)   { fbPendingUnsubscribe();   fbPendingUnsubscribe   = null; }
-    if (fbApprovedUnsubscribe)  { fbApprovedUnsubscribe();  fbApprovedUnsubscribe  = null; }
-    if (fbRejectedUnsubscribe)  { fbRejectedUnsubscribe();  fbRejectedUnsubscribe  = null; }
-    if (fbCompletedUnsubscribe) { fbCompletedUnsubscribe(); fbCompletedUnsubscribe = null; }
-    _approvedDocs = [];
-    _rejectedDocs = [];
-    try { await fbAuth.signOut(); } catch(e) { console.warn("Sign out error:", e); }
-    admDash.classList.add("hidden");
-    document.getElementById("onboarding").style.display = "";
+    closeAdminDashboard();
     document.getElementById("adminUser").value = "";
     document.getElementById("adminPass").value = "";
-    _adminSessions = [];
+    try { await fbAuth.signOut(); } catch(e) { console.warn("Sign out error:", e); }
   });
 
   document.querySelectorAll(".adm-pill").forEach(pill => {
@@ -3079,6 +3119,7 @@ function renderPendingCards(requests) {
 }
 
 function renderAdminDashboard() {
+  if (!_adminUid || fbAuth.currentUser?.uid !== _adminUid) { closeAdminDashboard(); return; }
   listenPendingRequests();
   listenSessionHistory();
   listenCompletedSessions();
@@ -3203,8 +3244,10 @@ function openStudentReport(session) {
       dash.classList.add("hidden");
       btnBackAdmin.classList.add("hidden");
       if (btnRestart) btnRestart.classList.remove("hidden");
-      document.getElementById("adminDashboard").classList.remove("hidden");
-      renderAdminDashboard();
+      openAdminDashboard().catch((err) => {
+        console.error("Admin check failed:", err);
+        closeAdminDashboard();
+      });
     };
   }
 }

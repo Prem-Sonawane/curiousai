@@ -1,7 +1,8 @@
 // Test only. Replaces Firebase, Chart.js and jsPDF, so nothing leaves the computer.
 globalThis.ops = [];
 globalThis.pdfText = [];
-globalThis.docs = { completedSessions: [], sessionRequests: [] };
+globalThis.docs = { completedSessions: [], sessionRequests: [], admins: [] };
+globalThis.readError = null; // set to make every document read fail
 globalThis.alert = (m) => ops.push(`alert ${m}`);
 globalThis.confirm = (m) => { ops.push(`confirm ${m}`); return true; };
 
@@ -23,16 +24,28 @@ globalThis.confirm = (m) => { ops.push(`confirm ${m}`); return true; };
         set: async () => { ops.push(`set ${name}/${id}`); },
         update: async (d) => { ops.push(`update ${name}/${id} ${d.status}`); },
         delete: async () => { ops.push(`delete ${name}/${id}`); },
-        get: async () => ({ exists: false, data: () => ({}) }),
+        get: async () => {
+          ops.push(`get ${name}/${id}`);
+          if (readError) throw readError;
+          const found = docs[name]?.find((d) => d.id === id);
+          return { exists: !!found, data: () => found?.data };
+        },
         onSnapshot: () => () => {},
       }),
     };
   };
+  const authListeners = [];
+  globalThis.switchUser = (user) => { auth.currentUser = user; authListeners.forEach((f) => f(user)); };
   const auth = {
     currentUser: null,
     signInWithPhoneNumber: async () => { ops.push("sendOTP"); return { confirm: async () => ({ user: { uid: "u1" } }) }; },
-    signInWithEmailAndPassword: async () => ({}),
-    signOut: async () => {},
+    // Test accounts: the email is also the uid. Any other password fails.
+    signInWithEmailAndPassword: async (email, password) => {
+      if (password !== "correct") throw new Error("wrong password");
+      switchUser({ uid: email });
+    },
+    signOut: async () => { ops.push("signOut"); switchUser(null); },
+    onAuthStateChanged: (listener) => { authListeners.push(listener); },
   };
   globalThis.firebase = {
     initializeApp() {},

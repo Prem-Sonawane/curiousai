@@ -1,0 +1,90 @@
+rules_version = '2';
+
+// Curious Minds access rules.
+// DO NOT DEPLOY before following FIRESTORE_MIGRATION.md.
+// Admins are the documents in admins/{uid}. Email addresses are never used.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // The document existing is what grants access. Its fields are ignored, so
+    // access is removed by deleting the document, not by editing it.
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isText(value, min, max) {
+      return value is string && value.size() >= min && value.size() <= max;
+    }
+
+    // ---- Admin allowlist ----
+    // Managed only in the Firebase Console or by a trusted server.
+    match /admins/{uid} {
+      allow get: if isOwner(uid); // lets the page ask "am I an admin?"
+      allow list, write: if false;
+    }
+
+    // ---- Student session requests (document ID = student's uid) ----
+    function isNewPendingRequest(uid) {
+      let d = request.resource.data;
+      let fields = ['uid', 'name', 'age', 'phone', 'email', 'city',
+                    'status', 'createdAt', 'rejectionReason'];
+      return d.keys().hasOnly(fields) && d.keys().hasAll(fields)
+        && d.uid == uid
+        && d.status == 'pending'
+        && d.rejectionReason == ''
+        && d.createdAt == request.time
+        && isText(d.name, 1, 100)
+        && isText(d.city, 1, 150)
+        && isText(d.email, 5, 254) && d.email.matches('^\\S+@\\S+[.]\\S+$')
+        && d.age is string && d.age.matches('^(1[0-9]|20)$')
+        && d.phone is string && d.phone.matches('^[0-9]{10}$')
+        // The number must be the one verified by OTP, not just any number.
+        && request.auth.token.get('phone_number', '') == '+91' + d.phone;
+    }
+
+    // Admins decide a request. They cannot change whose it is or what the student wrote.
+    function isDecision() {
+      let d = request.resource.data;
+      return d.diff(resource.data).affectedKeys().hasOnly(['status', 'rejectionReason'])
+        && d.status in ['approved', 'rejected']
+        && isText(d.get('rejectionReason', ''), 0, 500);
+    }
+
+    match /sessionRequests/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(uid) && isNewPendingRequest(uid);
+      allow update: if isAdmin() && isDecision();
+      allow delete: if isAdmin();
+    }
+
+    // ---- Completed reports ----
+    // No browser may create or change a report, not even an admin's. Reports must be
+    // saved by an authenticated server endpoint using the Admin SDK, which is not
+    // limited by these rules. That endpoint does not exist yet.
+    match /completedSessions/{sessionId} {
+      allow get, list, delete: if isAdmin();
+      allow create, update: if false;
+    }
+
+    // ---- Settings ----
+    match /settings/{settingId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Anything not listed above is denied.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
