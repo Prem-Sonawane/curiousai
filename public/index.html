@@ -318,6 +318,23 @@
       <div class="explore-message hidden" id="exploreDone" tabindex="-1"></div>
     </section>
 
+    <!-- ── SECTION 04: REPORT ── -->
+    <section id="sec-report" class="section hidden-section">
+      <div class="sec-divider">MODULE 04 — YOUR REPORT</div>
+      <div class="sec-head">
+        <div class="sec-badge">MODULE 04</div>
+        <h2 class="sec-title">Your Career Report</h2>
+        <p class="sec-desc">Made on this device from your answers. It is not saved anywhere, so download the PDF if you want to keep it.</p>
+      </div>
+      <div class="report-page">
+        <div class="report-actions hidden" id="reportActions">
+          <button class="report-download" id="btnReportPdf">Download as PDF</button>
+          <p id="reportStatus" role="status"></p>
+        </div>
+        <div class="report-body" id="reportBody"></div>
+      </div>
+    </section>
+
     <div class="canvas-end"></div>
   </main>
 </div>
@@ -339,7 +356,6 @@
       <a class="dsn-link" href="#dash-guidance">Full Guidance</a>
     </nav>
     <div class="ds-foot">
-      <button class="btn-pdf" id="btnPDF">⬇ Download PDF</button>
       <button class="btn-back-admin hidden" id="btnBackAdmin">← Admin Dashboard</button>
       <button class="btn-restart" id="btnRestart">↺ New Session</button>
     </div>
@@ -359,7 +375,7 @@
 
       <!-- HERO BLOCK -->
       <div class="dash-hero" id="dash-hero">
-        <div class="dh-eyebrow">RECOMMENDED STREAM</div>
+        <div class="dh-eyebrow">STREAM IN THE OLDER REPORT</div>
         <div class="dh-stream" id="dhStream">—</div>
         <div class="dh-combo" id="dhCombo">—</div>
         <div class="dh-tags" id="dhTags"></div>
@@ -689,7 +705,6 @@
 <div id="recaptcha-container" style="display:none;"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="script.js"></script>
 </body>
 </html>

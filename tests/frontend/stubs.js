@@ -1,6 +1,5 @@
-// Test only. Replaces Firebase, Chart.js and jsPDF, so nothing leaves the computer.
+// Test only. Replaces Firebase and Chart.js, so nothing leaves the computer.
 globalThis.ops = [];
-globalThis.pdfText = [];
 globalThis.docs = { completedSessions: [], sessionRequests: [], admins: [] };
 globalThis.readError = null; // set to make every document read fail
 // Every network request the page makes, apart from the final test result.
@@ -61,16 +60,4 @@ globalThis.confirm = (m) => { ops.push(`confirm ${m}`); return true; };
 
   globalThis.Chart = class { destroy() {} };
 
-  const pdf = {
-    getTextWidth: (t) => { if (typeof t !== "string") throw new TypeError("PDF text must be a string"); return t.length; },
-    splitTextToSize: (t) => [t],
-    text: (t) => {
-      for (const part of [t].flat()) {
-        if (typeof part !== "string") throw new TypeError("PDF text must be a string");
-        pdfText.push(part);
-      }
-    },
-    output: () => new Blob(["pdf"]),
-  };
-  globalThis.jspdf = { jsPDF: function () { return new Proxy(pdf, { get: (o, k) => o[k] ?? (() => {}) }); } };
 })();

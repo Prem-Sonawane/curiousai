@@ -924,6 +924,16 @@ interface ReportInput {
 
 The student sees the parent summary first and chooses whether to share it. Sensitive answers are left out. The PDF has the same content as the screen.
 
+**As built** (`public/engine/report.mjs`, `study-direction.mjs`, `pdf.mjs`)
+
+- The report opens with a Study Direction Summary. **Strongly Suggested** needs all of these: the interview names one direction, a linked career area has `strong` support, the student likes one of its subjects, their work style fits that area, at least 2 ranked careers connect to it, it leads the next direction by at least 10 points, no close alternative and no open contradiction. **Moderately Suggested** has real support but misses at least one of these. Otherwise there is no badge, and the report describes the student's mix of interests.
+- Only the interview decides which directions can appear. Reasoning results and ranked careers can only affect the strength of the badge. Rejected directions are removed.
+- Three charts: study-direction evidence (a donut, or a neutral ring when evidence is mixed), the top five career areas, and the six reasoning domains (correct out of answered, or "Limited responses in this area").
+
+- Six sections: what we learned about you, career areas, your five careers, reasoning insights, study directions and next steps, followed by a disclaimer. There is no AI wording; section 7 is not used for the report.
+- A study direction is named only if the stream module names it **and** the interview gives a linked career area `moderate` or `strong` support. One close alternative (within 10 points) may join it, so there are never more than two. Anything a student rejected is removed, not replaced.
+- The comparison of all four streams, the parent summary page and the 30-day plan below are not built. Next steps are five actions without dates.
+
 ### 8.2 Thirty-day plan
 
 Code picks four actions from a reviewed list, based on the top clusters and biggest uncertainty. Each takes under two hours and costs nothing.

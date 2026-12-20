@@ -58,9 +58,9 @@ function introFor({ mode, cards }) {
 
 const first = (text) => text[0].toUpperCase() + text.slice(1);
 
-// The strongest reasons first, mixing what is true of the area with what is true of this career.
-function reasonsFor(career, card, { values, links, curiousClusterIds }) {
-  const { weights } = CLUSTERS[career.clusterId];
+/** What the student's answers say about an area, strongest first, as short sentences by kind. */
+export function areaEvidence(clusterId, { values, links, curiousClusterIds }) {
+  const { weights } = CLUSTERS[clusterId];
   const liked = (group) => Object.keys(weights[group]).filter((id) => weights[group][id] * (values[group][id] ?? 0) > 0)
     .sort((a, b) => weights[group][b] * values[group][b] - weights[group][a] * values[group][a]);
 
@@ -68,12 +68,20 @@ function reasonsFor(career, card, { values, links, curiousClusterIds }) {
     const questions = new Set(links.interest[id].filter((e) => e.contribution > 0).map((e) => e.questionId)).size;
     return questions > 1 ? `${first(INTEREST_LABELS[id])} came up more than once in your answers.` : `You showed some interest in ${INTEREST_LABELS[id]}.`;
   });
+  const subjects = liked("subject").filter((id) => values.subject[id] >= 0.3).map((id) => `You enjoy or feel comfortable with ${SUBJECT_LABELS[id]}.`);
+  const curious = curiousClusterIds.includes(clusterId) ? ["You said you were curious about this area of work."] : [];
+  const motives = liked("motivation").map((id) => `${first(MOTIVATION_LABELS[id])} matters to you.`);
+  return { interests, subjects, curious, motives, helped: liked("aptitude")[0] };
+}
+
+// The strongest reasons first, mixing what is true of the area with what is true of this career.
+function reasonsFor(career, card, input) {
+  const { values } = input;
+  const { interests, subjects, curious, helped } = areaEvidence(career.clusterId, input);
   const styles = Object.entries(career.workStyleTags).filter(([id, side]) => side * (values.style[id] ?? 0) > 0)
     .map(([id, side]) => `You like ${STYLE_LABELS[id][side > 0 ? 0 : 1]}, and this work often includes that.`);
   const motives = career.motivationTags.filter((id) => (values.motivation[id] ?? 0) > 0)
     .map((id) => `${first(MOTIVATION_LABELS[id])} matters to you, and it is part of this work.`);
-  const subjects = liked("subject").filter((id) => values.subject[id] >= 0.3).map((id) => `You enjoy or feel comfortable with ${SUBJECT_LABELS[id]}.`);
-  const curious = curiousClusterIds.includes(career.clusterId) ? ["You said you were curious about this area of work."] : [];
 
   // The second card from an area leads with other evidence, so the two do not read the same.
   const details = card.slot === "another_way_in"
@@ -81,15 +89,15 @@ function reasonsFor(career, card, { values, links, curiousClusterIds }) {
     : [curious[0], motives[0], styles[0], subjects[0], interests[1], motives[1], styles[1]];
   const evidence = [interests[0], ...details].filter(Boolean);
   // Supporting only: the activity never appears as the sole reason, or in front of another.
-  const helped = liked("aptitude")[0];
   if (evidence.length && evidence.length < MAX_REASONS && helped) {
     evidence.push(`You seemed comfortable with this kind of thinking: ${DOMAIN_LABELS[helped].toLowerCase()}.`);
   }
   const reasons = evidence.slice(0, MAX_REASONS);
+  const evidenceCount = reasons.length;
   const isDifferent = card.slot === "something_different";
   // Without evidence, say what the card is for. Do not claim that it suits the student.
   const [[style, side]] = Object.entries(career.workStyleTags);
   if (reasons.length < 2) reasons.push(`It shows you a different kind of work: ${AREA_LABELS[career.clusterId].toLowerCase()}.`);
   if (reasons.length < 2) reasons.push(`It can help you find out if you enjoy ${STYLE_LABELS[style][side > 0 ? 0 : 1]}.`);
-  return { reasonsTitle: evidence.length && !isDifferent ? "Why this may suit you" : "Why we included this", reasons };
+  return { reasonsTitle: evidence.length && !isDifferent ? "Why this may suit you" : "Why we included this", reasons, evidenceCount };
 }

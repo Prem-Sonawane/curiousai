@@ -38,6 +38,7 @@ test("page behaviour in Chrome: hostile values stay text, admin access is guarde
     "/script.js": ["text/javascript", readFileSync(SCRIPT, "utf8")],
     "/style.css": ["text/css", file("../../public/style.css")],
   };
+  files["/pdf-reader.mjs"] = ["text/javascript", file("../engine/pdf-reader.mjs")];
   for (const name of readdirSync(new URL("../../public/engine/", import.meta.url))) {
     files[`/engine/${name}`] = ["text/javascript", file(`../../public/engine/${name}`)];
   }

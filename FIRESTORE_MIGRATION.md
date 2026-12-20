@@ -2,7 +2,7 @@
 
 For whoever manages the Firebase project and deploys the app.
 
-> **Do not deploy `firestore.rules` yet.** The live rules must stay as they are until the app and API changes below have been reviewed. Once the new rules are live, **student reports stop being saved** until the server endpoint in [section 6](#6-still-to-build-server-endpoint-for-reports) exists.
+> **Do not deploy `firestore.rules` until this branch has been reviewed.** The app on this branch **no longer saves reports at all**. It makes them on the student's device, and the student can download a PDF. Deploying the rules therefore loses nothing, but staff will not see new reports until the server endpoint in [section 6](#6-still-to-build-server-endpoint-for-reports) exists.
 
 Nothing in this repository deploys rules automatically. `firebase.json` is for local tests and is not linked to any Firebase project.
 
@@ -27,7 +27,7 @@ A person is an admin if, and only if, a document exists at `admins/{their UID}`.
 | Rejected student tries again | Could resubmit | Sees the rejection again until an admin deletes the record. They should then reload the page |
 | Two students sharing one phone number | The second replaced the first | The second gets the first student's record. Delete it before the second signs in |
 | Non-admin logs in on the admin form | Dashboard opened | Blocked and signed out |
-| Report saving | Browser wrote it, and any signed-in user could read all reports | **Not saved** until the endpoint exists. The student still sees the report and can download the PDF |
+| Report saving | Browser wrote it, and any signed-in user could read all reports | **Not saved anywhere.** The report is made on the student's device, and they can download the PDF. Admins can still open older stored reports |
 
 The app now also limits name (100 characters), city (150) and email (254), and accepts only whole-number ages from 10 to 20.
 
@@ -63,7 +63,7 @@ Use one account per person, with a strong, unique password.
 
 **Before the day**
 
-1. Review this branch, and decide on report saving (section 5).
+1. Review this branch.
 2. In **Firestore → Rules**, copy the current rules to a private file as a record.
 3. Check the `admins` collection. The current rules may have allowed others to write to it, so **delete any entry you did not create**.
 4. Create the first admin (section 3).
@@ -88,14 +88,11 @@ Use one account per person, with a strong, unique password.
 
 **If something goes wrong,** go back to the previous app version but **keep the new rules**. With the old app, admins can still work, but students see a false "could not submit" message even though their request was received. Do not restore the old rules, which expose every student's report.
 
-## 5. Decision: wait for the endpoint or not?
+## 5. Do not wait for the endpoint
 
-| Option | Benefit | Cost |
-|---|---|---|
-| **A. Build the endpoint first** | Reports keep saving | Every student's report stays open to any signed-in user until it is ready |
-| **B. Deploy the rules first** | Closes that exposure at once | New reports are not saved. Students must download the PDF |
+Earlier versions of this guide offered a choice, because deploying the rules would have stopped reports being saved. This branch no longer saves them, so there is nothing to lose by deploying the rules. Waiting only keeps older student reports open to any signed-in user.
 
-**Recommendation:** if real students' data is in the project now, or students can sign in to the live site, choose B after review. A missing report can be recreated. Leaked children's data cannot be taken back.
+**Recommendation:** review this branch, then deploy the app and rules together as described in section 4.
 
 ## 6. Still to build: server endpoint for reports
 
@@ -110,7 +107,7 @@ Reports must be saved by the server, not the browser. A browser cannot prove a r
 
 It needs a Firebase service account stored as a secret in Vercel, never in the repository or any file in `public/`. The Admin SDK bypasses these rules, so the endpoint must do its own checks.
 
-Then replace `saveSessionToAdmin()` in `public/script.js`, which is marked as temporary. Keep `allow create, update: if false` in the rules.
+The old `saveSessionToAdmin()` has been removed, so the app needs a new call to this endpoint. Ask for the student's and parent's consent before storing anything. Keep `allow create, update: if false` in the rules.
 
 **These rules do not protect the API.** `/api/gemini`, `/api/stt` and `/api/tts` still accept requests from anyone, and an unapproved person could call them directly. That is a separate fix (F-02).
 

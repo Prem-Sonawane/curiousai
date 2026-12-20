@@ -26,7 +26,7 @@ This is a convenience switch, not a security control: it grants no Firebase iden
 
 ### Limits of local testing
 
-The discovery conversation and the reasoning activity work fully offline. A test student never reaches Gemini: the conversation uses a mock adapter, and `gemini()` refuses to run. For every student, the journey currently ends after they rank five career cards. The older Gemini report is still in the code but is no longer started.
+The discovery conversation and the reasoning activity work fully offline. No page code can reach Gemini: the old function, report and PDF have been removed. The whole journey, including the report and its PDF, runs on the device.
 
 The page still loads the Firebase SDK and other assets from the internet.
 
@@ -49,6 +49,12 @@ Career cards contain no randomness. Ties, variety cards and display order are se
 The reasoning activity's questions are in `public/engine/aptitude-items.mjs`, and its scoring is in `aptitude.mjs`. If you change a question, update `APTITUDE_CONTENT_REVIEW.md` as well. A test compares them.
 
 The career cards are chosen in `select-cards.mjs`, worded in `exploration.mjs`, and described in `career-content.mjs`. That content is an unreviewed draft.
+
+### The report and PDF
+
+`report.mjs` builds one report object from the profile and the five ranked careers, including the data for its three charts. The dashboard draws it with small local SVG charts, and `pdf.mjs` writes the same object as a PDF with vector charts, so the two always match. Nothing is uploaded or saved, and neither contains the student's name or contact details. The PDF writer supports English text only.
+
+The study-direction badge ("Strongly Suggested", "Moderately Suggested" or none) and all its thresholds are in `study-direction.mjs`. Admins can still open reports stored by the older version, without their adverts or PDF.
 
 Run all tests with `npm test`.
 

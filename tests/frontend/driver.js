@@ -58,7 +58,6 @@ const session = (v, extra) => ({
 });
 const request = (v, status) => ({ name: v, age: v, phone: v, email: v, city: v, status });
 const clearChat = () => $("chatFeed").replaceChildren();
-const stubGemini = (fn) => { globalThis.gemini = fn; };
 
 const visible = (id) => !$(id).classList.contains("hidden");
 
@@ -101,8 +100,7 @@ async function run() {
     $("chatTA").value = "I love drawing logos " + PAYLOADS.img; $("sendBtn").click();
     await atQuestion("Q02");
     check(feedText().includes(PAYLOADS.img), "typed text not shown literally");
-    check(!S.history.some((m) => m.content.includes("logos")), "typed words kept for later AI stages");
-    check(S.history.some((m) => m.role === "user" && m.content === "designing"), "engine label missing from history");
+    check(!JSON.stringify([S, interview.result()]).includes("logos"), "typed words were kept");
 
     // Chip limits: at most 3 to try.
     const tries = document.querySelectorAll('#chatOptions [data-part="try"]');
@@ -128,7 +126,7 @@ async function run() {
 
     $("chatTA").value = "I want to die"; $("sendBtn").click(); await wait(20);
     check(feedText().includes("1098") && interview.current().id === "Q09", "support message");
-    check(!JSON.stringify(S.history).includes("want to die") && !JSON.stringify(interview.result()).includes("want to die"), "distress text was kept");
+    check(!JSON.stringify([S, interview.result()]).includes("want to die"), "distress text was kept");
 
     await send(["Design"], null);
     await until(() => interview.current().id !== "Q09" && !interviewBusy, "after Q09");
@@ -219,11 +217,85 @@ async function run() {
     [7, 6, 5, 4, 3].forEach(add);
     $("btnRankContinue").click();
     const done = $("exploreDone").textContent;
-    check(visible("exploreDone") && !visible("exploreChoose") && done.includes("help shape your future report"), "completion screen");
+    check(visible("exploreDone") && !visible("exploreChoose") && done.includes("Your report is below"), "completion screen");
     check([...$("exploreDone").querySelectorAll("li")].map((n) => n.textContent).join() === [7, 6, 5, 4, 3].map((i) => titles[i]).join(), "ranked order on completion");
-    check(S.rankedCareerIds.length === 5 && !visible("dashboard") && !S.generatingReport, "old report started");
+    check(S.rankedCareerIds.length === 5 && !visible("dashboard"), "old report started");
+
+    // ---- Report and PDF ----
+    const reportShown = () => $("sec-report").classList.contains("visible-section");
+    // Text of the report in reading order, one entry per element that holds text itself.
+    const shownText = () => [...$("reportBody").querySelectorAll("*")].filter((n) => !n.children.length && n.textContent).map((n) => n.textContent);
+    const expected = () => interviewEngine.reportText(careerReport);
+    check(reportShown() && visible("reportActions"), "report not shown");
+    check([...$("reportBody").querySelectorAll("h4")].map((n) => n.textContent).join("|") === "Study Direction Summary|What we learned about you|Career areas to explore|Your five selected careers|Career Reasoning Activity Results|Next steps", "report sections");
+    check($("reportBody").querySelector("h3").textContent === "Your Curious Minds Career Exploration Report", "report title");
+    // A design student: the badge names Arts and Humanities.
+    const badge = $("reportBody").querySelector(".report-badge");
+    check(badge && /Arts and Humanities/.test(badge.textContent) && /Suggested/.test(badge.textContent), `badge: ${badge?.textContent}`);
+    check([...$("reportBody").querySelectorAll("[data-reason]")].every((n) => /^[a-z]+:/.test(n.dataset.reason)), "reason IDs");
+
+    // Each chart's drawing matches the report data.
+    for (const section of careerReport.sections.filter((x) => x.chart)) {
+      const figure = $("reportBody").querySelector(`[data-chart="${section.id}"]`);
+      const rows = [...figure.querySelectorAll("[data-row]")];
+      check(rows.length === section.chart.rows.length, `${section.id}: rows`);
+      section.chart.rows.forEach((row, i) => {
+        const node = rows[i];
+        check(node.dataset.row === row.id && node.textContent.includes(row.label) && node.textContent.includes(row.valueText), `${section.id}: ${row.id}`);
+        if (section.chart.kind === "bars") {
+          const fill = node.querySelector(".chart-fill");
+          if (row.value === null) check(!fill && node.classList.contains("chart-row--limited"), `${row.id} should be limited`);
+          else if (row.value > 0) check(Math.abs(Number(fill.getAttribute("width")) - Math.max(4, row.value * 100)) < 1e-6, `${row.id} bar length`);
+        }
+      });
+      if (section.chart.kind === "donut" && section.chart.mode === "evidence") {
+        const lengths = [...figure.querySelectorAll(".donut-segment")].map((c) => Number(c.getAttribute("stroke-dasharray").split(" ")[0]));
+        const expectedLengths = section.chart.rows.filter((row) => row.value > 0).map((row) => row.value * 100);
+        check(lengths.length === expectedLengths.length && lengths.every((l, i) => Math.abs(l - expectedLengths[i]) < 1e-6), "donut segments");
+        check(figure.querySelector("svg").getAttribute("aria-label").includes(section.chart.rows[0].valueText), "donut text alternative");
+      }
+    }
+    check($("reportBody").querySelectorAll('[data-chart="reasoning"] [data-row]').length === 6, "six reasoning bars");
+    check(getComputedStyle(document.querySelector(".report-page")).backgroundColor === "rgb(255, 249, 232)", "light report background");
+    check(shownText().join("|") === expected().join("|"), "the page and the report data differ");
+    check([...document.querySelectorAll('[aria-labelledby="report-careers"] h5')].map((n) => n.textContent).join() === [7, 6, 5, 4, 3].map((i, n) => `${n + 1}. ${titles[i]}`).join(), "ranked order in the report");
+    const withoutChart = [...$("reportBody").children].map((n) => n.textContent).join(" ").replace($("reportBody").querySelector('[data-chart="summary"]').textContent, "");
+    check(!/Test Student|Test City|0000000000|example\.invalid|I love drawing|want to die|PCM|PCB|coaching|admission/i.test(withoutChart), "report shows something it must not");
+
+    const { pdfStrings } = await import("./pdf-reader.mjs");
+    const files = [];
+    const realClick = HTMLAnchorElement.prototype.click;
+    const realCreate = URL.createObjectURL;
+    URL.createObjectURL = (blob) => { files.push({ blob }); return realCreate(blob); };
+    HTMLAnchorElement.prototype.click = function () { Object.assign(files.at(-1), { name: this.download, href: this.href }); };
+    const elementsBefore = document.querySelectorAll("*").length;
+    $("btnReportPdf").click(); $("btnReportPdf").click();
+    HTMLAnchorElement.prototype.click = realClick;
+    URL.createObjectURL = realCreate;
+    const pdfs = await Promise.all(files.map(async (f) => new Uint8Array(await f.blob.arrayBuffer())));
+    check(files.length === 2 && files[0].name === "curious-minds-career-report.pdf" && files[0].href.startsWith("blob:") && files[0].blob.type === "application/pdf", "PDF file");
+    check(pdfs[0].join() === pdfs[1].join(), "two downloads differ");
+    const squash = (list) => list.join(" ").replace(/\s+/g, " ").trim();
+    check(squash(pdfStrings(pdfs[0]).filter((t) => t !== "•" && !/^Page \d+ of \d+$/.test(t))) === squash(shownText()), "the PDF does not match the page");
+    check(document.querySelectorAll("*").length === elementsBefore && $("reportStatus").textContent.includes("has not been sent anywhere"), "PDF leftovers or message");
+    const makePdf = interviewEngine.createReportPdf;
+    interviewEngine.createReportPdf = () => { throw new Error("broken"); };
+    $("btnReportPdf").click();
+    check($("reportStatus").textContent.includes("could not be made") && reportShown(), "PDF failure message");
+    interviewEngine.createReportPdf = makePdf;
+
+    // ---- Changing choices, and recovery from missing data ----
     $("exploreDone").querySelector("button").click();
-    check(visible("exploreChoose") && ranked().length === 5, "choices lost when going back");
+    check(visible("exploreChoose") && ranked().length === 5 && !reportShown(), "choices lost, or report still shown, when going back");
+    press(0, "down"); $("btnRankContinue").click();
+    check(document.querySelector('[aria-labelledby="report-careers"] h5').textContent === `1. ${titles[6]}`, "report did not follow the new order");
+    const savedProfile = S.careerProfile;
+    S.careerProfile = null; showReport();
+    check($("reportBody").textContent.includes("could not prepare your report") && !visible("reportActions"), "missing data should show a message");
+    S.careerProfile = savedProfile;
+    [...$("reportBody").querySelectorAll("button")].find((b) => b.textContent === "Try again").click();
+    check(shownText().length > 40 && visible("reportActions"), "retry after missing data");
+    changeChoices();
 
     // ---- When something goes wrong ----
     const { buildExploration } = interviewEngine;
@@ -241,8 +313,7 @@ async function run() {
     check(visible("exploreChoose") && cards().length === 8, "including avoided areas again");
     S.ruledOut = before;
     check(networkLog.length === 0, `network used in local test mode: ${networkLog}`);
-    const blocked = await gemini([{ role: "user", content: "x" }]).catch((e) => e.message);
-    check(blocked === "AI is turned off in local test mode." && networkLog.length === 0, "local test mode can reach the AI");
+    check(typeof globalThis.gemini === "undefined", "the Gemini function still exists");
     check(VOICE._mediaRecorder === null && !VOICE._ttsPlaying && VOICE._ttsQueue.length === 0, "voice started by itself");
     S.isTestStudent = false; S.convDone = false;
   });
@@ -290,7 +361,6 @@ async function run() {
   await surface("waiting screen", (v) => { S.name = S.phone = S.city = v; showWaitingScreen("u1"); return $("waitDetails"); }, { times: 3 });
   $("waitingScreen").classList.add("hidden");
 
-  const failing = (v) => stubGemini(async () => { throw new Error(v); });
   await surface("chat: student name in greeting", async (v) => {
     clearChat(); S.name = v; await startConversation(); return $("chatFeed");
   });
@@ -328,8 +398,6 @@ async function run() {
   });
 
   await record("voice: the student can correct the text, and Gemini is never called", async () => {
-    let geminiCalls = 0;
-    stubGemini(async () => { geminiCalls++; return "changed by AI"; });
     $("cmtChat").click(); $("cmtHybrid").click();
     await startConversation(); clearChat(); networkLog.length = 0;
     await speakAnswer("I love craw ing logos");
@@ -347,9 +415,8 @@ async function run() {
     await speakAnswer2();
     check($("hybridTA").value === "second answer and more", `added text: ${$("hybridTA").value}`);
     $("hybridTA").value = "";
-    check(geminiCalls === 0, `Gemini called ${geminiCalls} times`);
     check(networkLog.length === 3 && networkLog.every((url) => url === "/api/stt"), `requests: ${networkLog}`);
-    check(!S.history.some((m) => /craw|logos|second/.test(m.content)), "spoken words kept for later AI stages");
+    check(!/craw|logos|second/.test(JSON.stringify([S, interview.result()])), "spoken words were kept");
   });
   async function speakAnswer2() {
     heard = "and more";
@@ -387,7 +454,7 @@ async function run() {
     return $("questionBlock");
   }, { times: 5 });
 
-  S.history = []; S.scores = { ...NUMBERS };
+  S.scores = { ...NUMBERS };
   await surface("career cards and ranking", (v) => {
     const card = (n) => ({ id: `c${n}`, title: v, area: v, label: v, reasonsTitle: v, reasons: [v, v], description: v, skills: [v], next: [v], note: v });
     exploration = { mode: "x", intro: [], cards: [card(1), card(2)] };
@@ -399,25 +466,27 @@ async function run() {
 
   // ---- Report ----
   S.ranked = [0, 1]; S.pool = pool("x");
-  await surface("report error", async (v) => { failing(v); S.generatingReport = false; await generateReport(); return $("dashLoading"); });
-  await record("report retry button", async () => {
-    let calls = 0;
-    stubGemini(async () => { calls++; return JSON.stringify(report("ok", "Commerce")); });
-    $("retryReportBtn").click();
-    check($("dashLoading").querySelector(".dl-spinner"), "spinner restored");
-    await wait(20);
-    check(calls === 1 && $("dhStream").textContent === "Commerce", "retry did not produce a report");
-  });
+  await surface("report text", (v) => {
+    const block = { heading: v, label: v, tags: [v], paragraphs: [v], itemsTitle: v, items: [v, { id: v, text: v }] };
+    const rows = [{ id: v, label: v, value: 0.5, valueText: v }, { id: "b", label: v, value: null, valueText: v }];
+    const chart = (kind) => ({ kind, mode: "evidence", title: v, caption: v, rows });
+    const hostile = { title: v, intro: [v], disclaimer: v, sections: [
+      { id: "x", title: v, intro: [v], badge: { direction: v, text: v }, chart: chart("donut"), blocks: [block] },
+      { id: "y", title: v, intro: [v], chart: chart("bars"), blocks: [block] }] };
+    $("reportBody").replaceChildren(...reportNodes(hostile));
+    return $("reportBody");
+  }, { times: 2 + 2 * 2 + 2 + 2 * (2 + 4) + 2 * 7 + 1 });
 
-  const showReport = (stream) => (v) => {
+  // Older stored reports, which admins can still open.
+  const showStored = (stream) => (v) => {
     Object.assign(S, { name: v, city: v, scores: { ...NUMBERS }, pool: pool(v), ranked: [0, 1] });
     renderDashboard(report(v, stream(v)));
     return $("dashContent");
   };
   // stream, combo, name, city, interest, 2 strengths, 2 x 3 career fields, 2 paragraphs
-  await surface("report: unknown stream", showReport((v) => v), { times: 15 });
-  await surface("report: Commerce", showReport(() => "Commerce"), { times: 14 });
-  await surface("report: Science", showReport((v) => `Science ${v}`), { times: 15 });
+  await surface("report: unknown stream", showStored((v) => v), { times: 15 });
+  await surface("report: Commerce", showStored(() => "Commerce"), { times: 14 });
+  await surface("report: Science", showStored((v) => `Science ${v}`), { times: 15 });
   await surface("report: scores", (v) => {
     S.scores = { numerical: v, logical: v, verbal: v, abstract: v, dataInt: v };
     renderDashboard(report("x", "Arts"));
@@ -562,21 +631,11 @@ async function run() {
     check(visible("adminDashboard"), "back button");
   });
 
-  // ---- PDF ----
-  await record("PDF download", async () => {
-    const names = [];
-    HTMLAnchorElement.prototype.click = function () { names.push(this.download); };
-    S.questions = [];
-    for (const v of Object.values(PAYLOADS)) {
-      openStudentReport({ ...session(v), reportData: report(v, "Commerce") });
-      const before = document.querySelectorAll("*").length;
-      pdfText.length = 0; names.length = 0;
-      await downloadPDF();
-      check(pdfText.includes(v), "student text missing from the PDF");
-      check(pdfText.some((t) => t.startsWith("One thing worth knowing")), "guidance note missing from the PDF");
-      check(names.length === 1 && names[0].startsWith("CuriousAI_") && names[0].endsWith("_Report.pdf"), "download name");
-      check(document.querySelectorAll("*").length === before, "PDF flow left elements behind");
-    }
+  await record("admin: older reports have no adverts, PDF or Science default", () => {
+    openStudentReport({ ...session("x"), reportData: { ...report("x"), streamRecommendation: "" } });
+    check($("dhStream").textContent === "Not recorded" && !$("btnPDF"), "older report");
+    openStudentReport({ ...session("x"), reportData: report("x", "Science (PCM)") });
+    check(!/coaching|one-month|door open/i.test($("dashboard").textContent), "advert in an older report");
   });
 
   await wait(300); // time for any injected image to fail and fire its handler

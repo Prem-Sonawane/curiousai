@@ -27,19 +27,20 @@ test("inline CSS never contains data", () => {
   assert.deepEqual(colours, ['"var(--txt3)"', '"var(--red)"']);
 });
 
-test("no voice code can reach Gemini", () => {
+test("no page code can reach Gemini, and voice uses only the speech endpoints", () => {
   const code = read("script.js");
-  // gemini() is the only function that knows the endpoint, and only the old report calls it.
-  assert.equal([...code.matchAll(/GEMINI_URL/g)].length, 2, "the setting and its one use inside gemini()");
-  assert.equal([...code.matchAll(/["'`]\/api\/gemini/g)].length, 1);
-  const calls = [...code.matchAll(/(?<!function )\bgemini\(/g)];
-  const callers = calls.map((call) => [...code.slice(0, call.index).matchAll(/^(?:async )?function (\w+)|^const (\w+) = \{/gm)].at(-1)).map((m) => m[1] ?? m[2]);
-  assert.deepEqual(callers, ["generateReport"]);
-
+  assert.doesNotMatch(code, /\/api\/gemini|GEMINI_URL|\bgemini\s*\(/);
+  assert.deepEqual([...code.matchAll(/\bfetch\(([^,)]+)/g)].map((m) => m[1]), ["CONFIG.STT_URL", "CONFIG.TTS_URL"]);
+  assert.doesNotMatch(code, /XMLHttpRequest|sendBeacon|WebSocket/);
   const voice = code.slice(code.indexOf("const VOICE = {"), code.indexOf("\n};", code.indexOf("const VOICE = {")));
-  assert.doesNotMatch(voice, /gemini|correct(ed|or)/i);
-  assert.deepEqual([...voice.matchAll(/fetch\(([^,]+),/g)].map((m) => m[1]), ["CONFIG.STT_URL", "CONFIG.TTS_URL"]);
   assert.doesNotMatch(voice, /console\.\w+\([^)]*transcript/i, "transcripts must not be logged");
+});
+
+test("the old report, its adverts and its Science default are gone", () => {
+  const all = read("script.js") + read("index.html") + read("style.css");
+  assert.doesNotMatch(all, /generateReport|saveSessionToAdmin|showDashboard|jspdf|one-month AI course|Curious Minds Coaching|study-and-skills|CM\.png|EL\.jpg|\|\| "Science"|keeps every door open/i);
+  // The page writes to Firestore only to create a request, or as an admin.
+  assert.deepEqual([...read("script.js").matchAll(/(\w+)\.(set|add|update)\(\{/g)].map((m) => `${m[1]}.${m[2]}`).filter((x) => !x.startsWith("classList")), ["ref.set"]);
 });
 
 test("index.html has no inline event handlers or javascript: links", () => {

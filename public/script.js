@@ -1,5 +1,5 @@
 /**
- * CURIOUS AI v5 — Google Cloud STT + TTS + Gemini 2.0 Flash
+ * CURIOUS AI — the career engine is in public/engine/
  * Firebase Integration: Phone OTP Auth + Firestore Session Management
  * Modified to use serverless API endpoints for API keys security.
  * FIXED: Career cards and stream recommendation now truly personalised.
@@ -30,7 +30,6 @@ let fbConfirmationResult = null;
 let fbWaitingUnsubscribe = null;
 
 const CONFIG = {
-  GEMINI_URL:     "/api/gemini",
   STT_URL:        "/api/stt",
   TTS_URL:        "/api/tts",
 };
@@ -43,12 +42,10 @@ const IS_LOCAL_DEV = ["localhost", "127.0.0.1"].includes(window.location.hostnam
 /* ═══ STATE ═══════════════════════════════════════════════ */
 const S = {
   name:"", age:"", phone:"", email:"", city:"", theme:"dark",
-  history:[], convDone:false, careerProfile:null, ruledOut:null, rankedCareerIds:null,
-  questions:[], answers:{}, // read by the older PDF report; no longer filled
+  convDone:false, careerProfile:null, ruledOut:null, cardRuledOut:null, rankedCareerIds:null,
   scores:{ numerical:0, logical:0, verbal:0, abstract:0, dataInt:0 },
   pool:[], ranked:[],
   reportData:null, charts:{},
-  generatingReport: false, // prevent multiple retries
 };
 
 /* ═══ SAFE RENDERING ═════════════════════════════════════════
@@ -93,123 +90,6 @@ function textWithBreaks(text) {
 
 function chatErrorBubble(message) {
   return el("div", "msg msg-ai", styledEl("div", "msg-bub", "color:var(--red)", "Error: " + message));
-}
-
-/* ═══════════════════════════════════════════════════════════
-   Gemini – now calls our own serverless function with model & purpose
-═══════════════════════════════════════════════════════════ */
-async function gemini(messages, maxTokens = 600, temp = 0.78, model = "gemini-2.5-flash", purpose = "general") {
-  if (S.isTestStudent) throw new Error("AI is turned off in local test mode.");
-  const contents = [];
-  let systemText = "";
-
-  for (const msg of messages) {
-    if (msg.role === "system") {
-      systemText += (systemText ? "\n\n" : "") + msg.content;
-      continue;
-    }
-    const role = msg.role === "assistant" ? "model" : "user";
-    const text = msg.content;
-
-    const finalText = (systemText && role === "user" && contents.length === 0)
-      ? systemText + "\n\n" + text
-      : text;
-    if (systemText && role === "user" && contents.length === 0) systemText = "";
-
-    if (contents.length > 0 && contents[contents.length - 1].role === role) {
-      contents[contents.length - 1].parts[0].text += "\n" + finalText;
-    } else {
-      contents.push({ role, parts: [{ text: finalText }] });
-    }
-  }
-
-  if (contents.length === 0 && systemText) {
-    contents.push({ role: "user", parts: [{ text: systemText }] });
-  }
-
-  if (contents.length > 0 && contents[0].role === "model") {
-    contents.unshift({ role: "user", parts: [{ text: "(continue)" }] });
-  }
-
-  const body = JSON.stringify({
-    contents,
-    generationConfig: { temperature: temp, maxOutputTokens: maxTokens },
-    model,
-    purpose,
-  });
-
-  const MAX_RETRIES = 4;
-  let lastError;
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    if (attempt > 0) {
-      const waitMs = (Math.pow(2, attempt - 1) * 1000) + (Math.random() * 1000);
-      console.warn(`⏳ Gemini retry ${attempt}/${MAX_RETRIES} in ${Math.round(waitMs)}ms`);
-      await new Promise(r => setTimeout(r, waitMs));
-    }
-
-    try {
-      const res = await fetch(CONFIG.GEMINI_URL, {
-        method:  "POST",
-        headers: { "Content-Type": "application/json" },
-        body,
-      });
-
-      if (res.status === 429) {
-        const e = await res.json().catch(() => ({}));
-        lastError = new Error(e?.error?.message || "Rate limit exceeded. Please wait a moment.");
-        continue;
-      }
-
-      if (!res.ok) {
-        const e = await res.json().catch(() => ({}));
-        throw new Error(e?.error?.message || `Gemini ${res.status}`);
-      }
-
-      const d = await res.json();
-      return d.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? "";
-
-    } catch(err) {
-      if (err.message && (err.message.includes("Rate limit") || err.message.includes("429"))) {
-        lastError = err;
-        continue;
-      }
-      throw err;
-    }
-  }
-
-  throw lastError || new Error("Gemini API unavailable after multiple retries. Please try again.");
-}
-
-/* ═══════════════════════════════════════════════════════════
-   HELPER: Ensure response has at most 3 complete sentences.
-   Also guarantees a question mark on non‑final turns.
-═══════════════════════════════════════════════════════════ */
-function ensureMaxThreeSentences(text, isFinalTurn = false) {
-  const doneIndex = text.indexOf("[DONE]");
-  let mainText = text;
-  let doneSuffix = "";
-  if (doneIndex !== -1) {
-    mainText = text.substring(0, doneIndex).trim();
-    doneSuffix = text.substring(doneIndex);
-  }
-
-  // Strip numbered list items (e.g. "1. ", "2) ") and replace trailing colons with a period
-  // so the sentence regex can parse Gemini responses that use list formatting
-  mainText = mainText
-    .replace(/^\d+[.)]\s+/gm, '')
-    .replace(/:\s*(\n|$)/gm, '. ')
-    .trim();
-
-  const sentences = mainText.match(/[^.!?]+[.!?](\s|$)/g);
-  let trimmed = sentences ? sentences.slice(0, 3).join(" ").trim() : mainText;
-
-  if (!isFinalTurn && !trimmed.endsWith("?")) {
-    trimmed = trimmed.replace(/[.!]+$/, '').trim();
-    trimmed += " What do you think?";
-  }
-
-  return doneSuffix ? trimmed + "\n\n" + doneSuffix : trimmed;
 }
 
 /* ═══ VOICE — Google Cloud STT + TTS via serverless ═════════ */
@@ -463,7 +343,7 @@ const VOICE = {
   },
 };
 
-// Labels for the older report and admin screens, which still read S.scores.
+// Labels for older stored reports, which only admins can open.
 const CAT_LABEL = { numerical:"Numerical Aptitude", logical:"Logical Reasoning", verbal:"Verbal Ability", abstract:"Abstract Reasoning", dataInt:"Data Interpretation" };
 
 /* ═══ THEME ══════════════════════════════════════════════ */
@@ -803,6 +683,7 @@ async function loadInterviewEngine() {
   const modules = await Promise.all([
     import("./engine/interview.mjs"), import("./engine/conversation.mjs"), import("./engine/safety.mjs"), import("./engine/aptitude.mjs"),
     import("./engine/exploration.mjs"), import("./engine/ranking.mjs"),
+    import("./engine/report.mjs"), import("./engine/pdf.mjs"),
   ]);
   return Object.assign({}, ...modules);
 }
@@ -848,13 +729,10 @@ async function askNextQuestion() {
   const text = [wording.acknowledgement, wording.questionText].filter(Boolean).join(" ");
   setLock(false);
   addAIMsg(text);
-  addHistory("assistant", text);
   renderAnswerOptions(question);
   const { number, about } = interview.progress();
   document.getElementById("convProgress").textContent = `Discovery conversation: ${number} of about ${about}`;
 }
-
-function addHistory(role,content){S.history.push({role,content});}
 
 // Draws the engine's options. Single choices are sent at once. Others wait for "Send".
 function renderAnswerOptions(question) {
@@ -945,11 +823,6 @@ async function submitInterviewAnswer({ selected = {}, text = "", label = "" }) {
     addAIMsg(interviewEngine.SUPPORT_MESSAGE);
     return;
   }
-  // Later stages send this history to the AI, so it holds the engine's labels only:
-  // never typed words, and nothing from private answers.
-  const record = interview.answers().at(-1);
-  const said = record.options.length ? record.options.map((o) => o.label) : interview.conversationContext().facts;
-  if (!record.private && said.length) addHistory("user", said.join(", "));
   document.getElementById("chatOptions").replaceChildren();
   await askNextQuestion();
 }
@@ -1180,6 +1053,7 @@ function startExploration({ includeAvoided = false } = {}) {
   const ruledOut = includeAvoided ? { science: S.ruledOut?.science } : S.ruledOut ?? {};
   try {
     exploration = interviewEngine.buildExploration(S.careerProfile, { ruledOut });
+    S.cardRuledOut = ruledOut;
     ranking = interviewEngine.createRanking(exploration.cards.map((c) => c.id));
   } catch (err) {
     console.error("Career cards failed:", err);
@@ -1294,27 +1168,185 @@ function moveCareer(id, step) {
   (button.disabled ? row.querySelector(`[data-action="${step < 0 ? "down" : "up"}"]`) : button).focus({ preventScroll: true });
 }
 
-// The older report is deliberately not started. It will be rebuilt to use these choices.
 function finishExploration() {
   if (!ranking.isComplete()) return;
   S.rankedCareerIds = ranking.ids();
   markDone("professions");
   const change = el("button", "btn-prev", "← Change my choices");
-  change.addEventListener("click", () => {
-    S.rankedCareerIds = null;
-    markActive("professions");
-    showExplorePanel("exploreChoose");
-    document.getElementById("rankHeading").focus();
-  });
+  change.addEventListener("click", changeChoices);
   const box = document.getElementById("exploreDone");
   box.replaceChildren(
     el("h3", "", "Your top five to explore"),
     el("ol", "", ...S.rankedCareerIds.map((id) => el("li", "", careerTitle(id)))),
-    el("p", "", "These choices will help shape your future report, along with what you told us in the chat. They are a starting point, and you can change your mind at any time."),
-    el("p", "explore-next", "That is everything for now. Your report is still being prepared, and these choices are kept only until you close or reload this page."),
+    el("p", "", "Your report is below. It uses these choices together with what you told us in the chat."),
     change);
   showExplorePanel("exploreDone");
-  box.focus();
+  showReport();
+}
+
+function changeChoices() {
+  S.rankedCareerIds = null;
+  document.getElementById("sec-report").classList.replace("visible-section", "hidden-section");
+  setSidebarStep("report", "locked");
+  markActive("professions");
+  showExplorePanel("exploreChoose");
+  document.getElementById("sec-professions").scrollIntoView({ block: "start" });
+  document.getElementById("rankHeading").focus({ preventScroll: true });
+}
+
+/* ═══ REPORT ═════════════════════════════════════════════
+   public/engine/report.mjs writes the report from the student's structured answers, and
+   pdf.mjs turns the same object into a PDF. Both run on this device. Nothing is uploaded.
+═══════════════════════════════════════════════════════════ */
+let careerReport = null;
+
+function showReport() {
+  revealSection("sec-report");
+  markActive("report");
+  const body = document.getElementById("reportBody");
+  const actions = document.getElementById("reportActions");
+  document.getElementById("reportStatus").textContent = "";
+  try {
+    careerReport = interviewEngine.buildReport({
+      profile: S.careerProfile, ruledOut: S.ruledOut, cardRuledOut: S.cardRuledOut, rankedIds: S.rankedCareerIds,
+    });
+    body.replaceChildren(...reportNodes(careerReport));
+  } catch (err) {
+    console.error("Report failed:", err);
+    careerReport = null;
+    actions.classList.add("hidden");
+    body.replaceChildren(reportProblem(err.code === "INVALID_REPORT_DATA"));
+    return;
+  }
+  actions.classList.remove("hidden");
+  markDone("report");
+}
+
+function reportProblem(incomplete) {
+  const retry = el("button", "btn-next", "Try again");
+  retry.addEventListener("click", showReport);
+  const change = el("button", "btn-prev", "Choose my five careers again");
+  change.addEventListener("click", changeChoices);
+  const box = el("div", "explore-message",
+    el("h3", "", "We could not prepare your report"),
+    el("p", "", incomplete
+      ? "Some of the information for your report is missing. Choosing your five careers again usually fixes this."
+      : "Something went wrong on our side. Your answers are still here, so please try again."),
+    el("div", "report-buttons", ...(incomplete ? [change, retry] : [retry, change])));
+  box.setAttribute("role", "alert");
+  return box;
+}
+
+function reportNodes(report) {
+  const list = (items) => el("ul", "", ...items.map((item) => {
+    const li = el("li", "", interviewEngine.itemText(item));
+    if (item.id) li.dataset.reason = item.id; // which evidence this sentence came from
+    return li;
+  }));
+  return [
+    el("header", "report-header", el("h3", "report-title", report.title), ...report.intro.map((text) => el("p", "", text))),
+    ...report.sections.map((section) => {
+      const heading = el("h4", "report-heading", section.title);
+      heading.id = `report-${section.id}`;
+      const node = el("section", `report-section report-section--${section.id}`, heading,
+        ...(section.badge ? [el("div", "report-badge",
+          el("span", "report-badge-direction", section.badge.direction),
+          el("span", "report-badge-label", section.badge.text))] : []),
+        ...section.intro.map((text) => el("p", "report-intro", text)),
+        ...(section.chart ? [chartNode(section.chart, section.id)] : []),
+        ...section.blocks.map((block) => el("div", "report-block",
+          ...(block.heading ? [el("h5", "", block.heading)] : []),
+          ...(block.label ? [el("div", "report-label", block.label)] : []),
+          ...(block.tags?.length ? [el("div", "report-tags", ...block.tags.map((tag, i) => el("span", i === 0 ? "report-tag report-tag--own" : "report-tag", tag)))] : []),
+          ...(block.paragraphs ?? []).map((text) => el("p", "", text)),
+          ...(block.itemsTitle ? [el("div", "report-items-title", block.itemsTitle)] : []),
+          ...(block.items?.length ? [list(block.items)] : []))));
+      node.setAttribute("aria-labelledby", heading.id);
+      return node;
+    }),
+    el("p", "report-disclaimer", report.disclaimer),
+  ];
+}
+
+/* ═══ CHARTS: small local SVG drawings. Every value is also written out as text. ═══ */
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attributes) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value));
+  return node;
+}
+const chartValue = (value) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
+
+function chartNode(chart, sectionId) {
+  const title = el("h5", "chart-title", chart.title);
+  title.id = `chart-${sectionId}`;
+  const figure = el("figure", `chart chart--${chart.kind} chart--${chart.mode}`, title, el("p", "chart-caption", chart.caption),
+    chart.kind === "donut" ? donutChart(chart) : barChart(chart));
+  figure.setAttribute("role", "group");
+  figure.setAttribute("aria-labelledby", title.id);
+  figure.dataset.chart = sectionId;
+  return figure;
+}
+
+function barChart(chart) {
+  return el("ul", "chart-bars", ...chart.rows.map((row) => {
+    const limited = row.value === null;
+    const bar = svgEl("svg", { viewBox: "0 0 100 8", preserveAspectRatio: "none", class: "chart-bar", "aria-hidden": "true", focusable: "false" });
+    bar.append(svgEl("rect", { x: 0, y: 0, width: 100, height: 8, rx: 4, class: limited ? "chart-track chart-track--limited" : "chart-track" }));
+    if (!limited && row.value > 0) bar.append(svgEl("rect", { x: 0, y: 0, width: Math.max(4, chartValue(row.value) * 100), height: 8, rx: 4, class: "chart-fill" }));
+    const item = el("li", limited ? "chart-row chart-row--limited" : "chart-row",
+      el("span", "chart-label", row.label), el("span", "chart-value", row.valueText), bar);
+    item.dataset.row = row.id;
+    if (!limited) item.dataset.value = String(chartValue(row.value));
+    return item;
+  }));
+}
+
+function donutChart(chart) {
+  const radius = 15.915; // a circumference of 100, so lengths are percentages
+  const svg = svgEl("svg", { viewBox: "0 0 42 42", class: "chart-donut", role: "img" });
+  svg.setAttribute("aria-label", chart.mode === "exploring"
+    ? "No direction is highlighted yet. Several directions are still open."
+    : chart.rows.map((r) => `${r.label}: ${r.valueText}`).join(". "));
+  svg.append(svgEl("circle", { cx: 21, cy: 21, r: radius, class: "donut-track" }));
+  if (chart.mode !== "exploring") {
+    let start = 0;
+    chart.rows.forEach((row, i) => {
+      const length = chartValue(row.value) * 100;
+      if (length > 0) svg.append(svgEl("circle", {
+        cx: 21, cy: 21, r: radius, class: `donut-segment donut-segment--${i}`,
+        "stroke-dasharray": `${length} ${100 - length}`, "stroke-dashoffset": 25 - start,
+      }));
+      start += length;
+    });
+  }
+  const legend = el("ul", "chart-legend", ...chart.rows.map((row, i) => {
+    const item = el("li", "", el("span", `legend-swatch donut-swatch--${chart.mode === "exploring" ? "open" : i}`),
+      el("span", "chart-label", row.label), el("span", "chart-value", row.valueText));
+    item.dataset.row = row.id;
+    if (row.value !== null) item.dataset.value = String(chartValue(row.value));
+    return item;
+  }));
+  return el("div", "chart-donut-wrap", svg, legend);
+}
+
+function downloadReport() {
+  const status = document.getElementById("reportStatus");
+  try {
+    const bytes = interviewEngine.createReportPdf(careerReport);
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    const link = el("a", "");
+    link.href = url;
+    link.download = interviewEngine.PDF_FILENAME;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    status.textContent = "Your PDF is ready. It was made on this device and has not been sent anywhere.";
+  } catch (err) {
+    console.error("PDF failed:", err);
+    status.textContent = "The PDF could not be made. Your report is still on this page, so please try again.";
+  }
 }
 
 // Career values from stored sessions come from the AI or the database. Never trust their type.
@@ -1327,250 +1359,15 @@ function careerText(p) {
   };
 }
 
-/* ═══ DASHBOARD ══════════════════════════════════════════ */
-function showDashboard() {
-  document.getElementById("app").style.opacity = "0";
-  document.getElementById("app").style.transition = "opacity 0.4s";
-  setTimeout(() => {
-    document.getElementById("app").style.display = "none";
-    const dash = document.getElementById("dashboard");
-    dash.classList.remove("hidden");
-    dash.style.opacity = "0";
-    dash.style.transition = "opacity 0.4s";
-    requestAnimationFrame(() => {
-      dash.style.opacity = "1";
-    });
-    document.getElementById("dsStudentName").textContent = S.name + (S.city ? ` · ${S.city}` : "");
-    generateReport();
-  }, 400);
-}
-
-// TEMPORARY: the new firestore.rules deny this write, because no browser may save a
-// report. It fails quietly and the student still sees their report. Replace it with an
-// authenticated server endpoint before deploying the rules (FIRESTORE_MIGRATION.md).
-async function saveSessionToAdmin(reportData) {
-  if (S.isTestStudent) return; // local test sessions are never stored
-  try {
-    const uid = S.firebaseUid || fbAuth.currentUser?.uid || ("local_" + Date.now());
-    await fbDb.collection("completedSessions").add({
-      uid:         uid,
-      name:        S.name,
-      age:         S.age       || "—",
-      phone:       S.phone     || "—",
-      email:       S.email     || "—",
-      city:        S.city      || "—",
-      scores:      { ...S.scores },
-      ranked:      [...S.ranked],
-      pool:        JSON.parse(JSON.stringify(S.pool || [])),
-      reportData:  JSON.parse(JSON.stringify(reportData || {})),
-      completedAt: firebase.firestore.FieldValue.serverTimestamp(),
-    });
-    console.log("✅ Session saved to Firestore completedSessions/");
-  } catch (err) {
-    console.warn("Firestore save failed (non-critical):", err);
-  }
-}
-
-/* ═══ GENERATE REPORT WITH RETRY BUTTON ═══════════════════ */
-async function generateReport() {
-  // Prevent multiple simultaneous retries
-  if (S.generatingReport) return;
-  S.generatingReport = true;
-
-  document.getElementById("dashLoading").style.display = "flex";
-  document.getElementById("dashContent").classList.add("hidden");
-
-  const careers = S.ranked.map((idx, r) => `#${r + 1}: ${S.pool[idx].t}`).join(", ");
-  const aptStr = Object.entries(S.scores).map(([k, v]) => `${CAT_LABEL[k]}: ${v}%`).join(", ");
-  
-  const clean = (str) => str
-    .replace(/["\\\n\r\t]/g, ' ')
-    .replace(/[^\x20-\x7E]/g, '')
-    .substring(0, 100);
-  const convStr = S.history
-    .filter(m => m.role === "user")
-    .map(m => clean(m.content))
-
-    .join(" | ");
-
-  const prompt = `Generate a career analysis JSON for an Indian Class 10 student. Return ONLY valid JSON. No extra text.
-
-Student: ${S.name}${S.city ? ", " + S.city : ""}
-Conversation: "${convStr}"
-Aptitude scores: ${aptStr}
-Career choices (ranked): ${careers}
-
-Output must be a JSON object with exactly these keys:
-{
-  "streamRecommendation": "Science (PCM)" or "Science (PCB)" or "Commerce" or "Arts",
-  "subjectCombo": "e.g. PCM — Physics, Chemistry, Mathematics",
-  "interestProfile": "4-5 sentences describing this student. Use only plain text, no quotes inside.",
-  "strengthsIdentified": ["strength1","strength2","strength3","strength4","strength5"],
-  "streamScores": { "science": 0-100, "commerce": 0-100, "arts": 0-100 },
-  "detailedGuidance": "6 paragraphs separated by \\n\\n. Use plain text, no double quotes inside. Each paragraph max 100 words."
-}
-
-IMPORTANT: Do not use double quotes (") anywhere inside the string values. Use apostrophes (') instead. Use \\n for newlines.`;
-
-  try {
-    const raw = await gemini(
-      [{ role: "system", content: "You are a JSON generator. Output only valid JSON objects. Never include any other text or markdown. Never use double quotes inside string values – use apostrophes instead. Use \\n for newlines." }, { role: "user", content: prompt }],
-      6000,
-      0.42,
-      "gemini-2.5-flash",
-      "report"
-    );
-    console.log("Raw report response (first 1000 chars):", raw.substring(0, 1000));
-
-    // ---------- ULTRA ROBUST JSON EXTRACTION & PARSING ----------
-    function extractJSONObject(str) {
-      if (!str) return null;
-      let start = str.indexOf('{');
-      if (start === -1) return null;
-      let braceCount = 0;
-      for (let i = start; i < str.length; i++) {
-        if (str[i] === '{') braceCount++;
-        else if (str[i] === '}') {
-          braceCount--;
-          if (braceCount === 0) {
-            return str.substring(start, i + 1);
-          }
-        }
-      }
-      return null;
-    }
-
-    function repairJSON(str) {
-      if (!str) return "";
-      let fixed = str.replace(/,\s*}/g, '}').replace(/,\s*]/g, ']');
-      fixed = fixed.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
-      fixed = fixed.replace(/([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g, '$1"$2":');
-      fixed = fixed.replace(/(?<!\\)"([^"]*?)(?<!\\)"/g, (match, content) => {
-        const escaped = content.replace(/"/g, '\\"');
-        return `"${escaped}"`;
-      });
-      fixed = fixed.replace(/"([^"]*?)\n([^"]*?)"/g, (match, p1, p2) => `"${p1}\\n${p2}"`);
-      return fixed;
-    }
-
-    let jsonStr = extractJSONObject(raw);
-    let data = null;
-
-    if (jsonStr) {
-      try {
-        data = JSON.parse(jsonStr);
-      } catch (e) {
-        console.warn("First parse failed, attempting repair...");
-        const repaired = repairJSON(jsonStr);
-        try {
-          data = JSON.parse(repaired);
-        } catch (e2) {
-          console.error("Repair also failed. Falling back to regex extraction.");
-        }
-      }
-    }
-
-    // If still no data, use regex to extract individual fields (but no hard defaults)
-    if (!data) {
-      console.warn("Using regex extraction to build report object.");
-      data = {};
-
-      const streamMatch = raw.match(/"streamRecommendation"\s*:\s*"([^"]+)"/);
-      if (streamMatch && ["Science (PCM)", "Science (PCB)", "Commerce", "Arts"].includes(streamMatch[1])) {
-        data.streamRecommendation = streamMatch[1];
-      } else {
-        throw new Error("Missing or invalid streamRecommendation in Gemini response");
-      }
-
-      const subjectMatch = raw.match(/"subjectCombo"\s*:\s*"([^"]+)"/);
-      if (!subjectMatch) throw new Error("Missing subjectCombo in Gemini response");
-      data.subjectCombo = subjectMatch[1];
-
-      const interestMatch = raw.match(/"interestProfile"\s*:\s*"([^"]+(?:"[^"]*")*)"/);
-      if (!interestMatch) throw new Error("Missing interestProfile in Gemini response");
-      data.interestProfile = interestMatch[1].replace(/\\n/g, "\n");
-
-      const strengthsMatch = raw.match(/"strengthsIdentified"\s*:\s*\[([^\]]+)\]/);
-      if (!strengthsMatch) throw new Error("Missing strengthsIdentified in Gemini response");
-      try {
-        data.strengthsIdentified = JSON.parse(`[${strengthsMatch[1]}]`);
-        if (!Array.isArray(data.strengthsIdentified)) throw new Error();
-      } catch (e) {
-        throw new Error("Invalid strengthsIdentified array in Gemini response");
-      }
-
-      const scoresMatch = raw.match(/"streamScores"\s*:\s*\{([^}]+)\}/);
-      if (!scoresMatch) throw new Error("Missing streamScores in Gemini response");
-      try {
-        const scoresObj = JSON.parse(`{${scoresMatch[1]}}`);
-        if (typeof scoresObj.science !== "number" || typeof scoresObj.commerce !== "number" || typeof scoresObj.arts !== "number") {
-          throw new Error();
-        }
-        data.streamScores = scoresObj;
-      } catch (e) {
-        throw new Error("Invalid streamScores object in Gemini response");
-      }
-
-      const guidanceMatch = raw.match(/"detailedGuidance"\s*:\s*"([^"]+(?:"[^"]*")*)"/);
-      if (!guidanceMatch) throw new Error("Missing detailedGuidance in Gemini response");
-      data.detailedGuidance = guidanceMatch[1].replace(/\\n/g, "\n");
-    }
-
-    // Final validation – no defaults, only strict checks
-    const requiredFields = ["streamRecommendation", "subjectCombo", "interestProfile", "strengthsIdentified", "streamScores", "detailedGuidance"];
-    for (const field of requiredFields) {
-      if (!data[field]) throw new Error(`Missing required field: ${field}`);
-    }
-    if (!["Science (PCM)", "Science (PCB)", "Commerce", "Arts"].includes(data.streamRecommendation)) {
-      throw new Error(`Invalid streamRecommendation: ${data.streamRecommendation}`);
-    }
-    if (!Array.isArray(data.strengthsIdentified) || data.strengthsIdentified.length === 0) {
-      throw new Error("strengthsIdentified must be a non-empty array");
-    }
-    if (typeof data.streamScores !== "object" ||
-        typeof data.streamScores.science !== "number" ||
-        typeof data.streamScores.commerce !== "number" ||
-        typeof data.streamScores.arts !== "number") {
-      throw new Error("streamScores must contain science, commerce, arts numbers");
-    }
-
-    S.reportData = data;
-    await saveSessionToAdmin(data);
-    renderDashboard(data);
-    S.generatingReport = false;
-  } catch (err) {
-    console.error("Report generation failed:", err);
-    // Show error message with a retry button
-    const loading = document.getElementById("dashLoading");
-    const retryBtn = styledEl("button", "btn",
-      "background:var(--gold); color:#0a0a0a; padding:0.6rem 1.5rem; border-radius:2rem; font-size:0.9rem; cursor:pointer;",
-      "⟳ Try Again");
-    retryBtn.id = "retryReportBtn";
-    retryBtn.addEventListener("click", () => {
-      loading.replaceChildren(
-        el("div", "dl-spinner"),
-        el("p", "dl-title", "Generating your report"),
-        el("p", "dl-sub", "Combining conversation insights, aptitude data, and career preferences…"));
-      S.generatingReport = false;
-      generateReport();
-    });
-    loading.replaceChildren(styledEl("div", "", "text-align:center;",
-      styledEl("p", "", "color:var(--red); font-size:1rem; font-family:var(--mono); margin-bottom:1rem;",
-        `Report generation failed: ${err.message}`),
-      retryBtn));
-    S.generatingReport = false;
-    return;
-  }
-}
-
+/* ═══ OLDER STORED REPORTS (admins only) ═════════════════
+   Shows records saved by the previous version. New reports are not stored.
+═══════════════════════════════════════════════════════════ */
 function renderDashboard(data) {
   document.getElementById("dashLoading").style.display = "none";
   const content = document.getElementById("dashContent");
   content.classList.remove("hidden");
 
-  const stream = (plain(data.streamRecommendation) || "Science").trim();
-  const isScience = stream.toLowerCase().includes("science");
-  const isArtsOrCommerce = !isScience;
+  const stream = (plain(data.streamRecommendation) || "Not recorded").trim();
 
   document.getElementById("dhStream").textContent = stream;
   document.getElementById("dhCombo").textContent = plain(data.subjectCombo) || "—";
@@ -1621,39 +1418,6 @@ function renderDashboard(data) {
 
   const gEl = document.getElementById("guidanceText");
   const paras = plain(data.detailedGuidance).split(/\n\n+/).filter(p => p.trim()).map(p => el("p", "", p.trim()));
-
-  if (isArtsOrCommerce) {
-    const scienceNote = el("p", "guidance-note guidance-note--info",
-      "One thing worth knowing before you fully commit: Science in Class 11 keeps every door open — " +
-      "it gives you access to engineering, medicine, design, data science, ", el("em", "", "and"), " everything in " +
-      "Commerce and Arts as well. The reverse is not true. If you later discover a passion for " +
-      "technology or the sciences, switching from Arts or Commerce is very difficult. " +
-      "This is not a reason to change your path if you are genuinely clear — but if there is " +
-      "even a small pull toward STEM, Science is the safer, wider choice at this stage.");
-    paras.splice(1, 0, scienceNote);
-  }
-
-  if (isScience) {
-    const cmNote = el("div", "guidance-cm-block",
-      el("div", "cm-label", "YOUR NEXT STEP"),
-      el("p", "",
-        "One thing that makes the Science path smoother than most students realise: " +
-        "having the right support structure from Day 1 of Class 11 — not just for exams, but for " +
-        "building the skills that top colleges and companies actually look for. ",
-        el("strong", "", "Curious Minds"), " is built exactly for this. " +
-        "It is not just another JEE/NEET coaching — it is a study-and-skills platform under one roof. " +
-        "Alongside board and entrance exam preparation, they run structured programmes in AI, " +
-        "communication, problem-solving, and real-world projects — the kind of things that " +
-        "separate a good student from a prepared professional."),
-      el("p", "",
-        "Right now they are offering a ", el("strong", "", "free one-month AI course"), " for students " +
-        "coming out of Class 10 — specifically designed to give you a head start before " +
-        "Class 11 even begins. If you are serious about making the most of the Science stream, " +
-        "this is the kind of foundation that pays off for years."),
-      el("div", "cm-tagline", "Study + Skills · Under One Roof · Curious Minds Coaching"));
-    const insertAt = Math.min(3, paras.length);
-    paras.splice(insertAt, 0, cmNote);
-  }
 
   gEl.replaceChildren(...paras);
 
@@ -1736,514 +1500,6 @@ function renderRadarChart() {
       },
     },
   });
-}
-
-/* ═══ PDF — Professional multi-page report ═══════════════ */
-async function downloadPDF() {
-  const { jsPDF } = window.jspdf;
-  const data = S.reportData;
-
-  const BG    = [8,   8,   8  ];
-  const SURF  = [22,  22,  22 ];
-  const SURF2 = [32,  32,  32 ];
-  const SURF3 = [42,  42,  42 ];
-  const TXT   = [255, 255, 255];
-  const DIM   = [210, 210, 200];
-  const MUTED = [140, 140, 130];
-  const GOLD  = [237, 245, 0  ];
-  const GREEN = [57,  220, 20 ];
-  const RED   = [255, 90,  90 ];
-  const W = 210;
-
-  const doc = new jsPDF({ orientation: "p", unit: "mm", format: "a4" });
-
-  let logoB64 = null;
-  try {
-    const resp = await fetch("https://i.postimg.cc/pdx6CC83/Gemini-Generated-Image-rooaqqrooaqqrooa-removebg-preview.png");
-    const blob = await resp.blob();
-    logoB64 = await new Promise(res => {
-      const r = new FileReader();
-      r.onload = () => res(r.result);
-      r.readAsDataURL(blob);
-    });
-  } catch(e) { logoB64 = null; }
-
-  let y = 0;
-  let pageNum = 1;
-
-  function newPage() {
-    doc.addPage();
-    pageNum++;
-    y = 0;
-    drawBg();
-    drawContinuationHeader();
-    drawPageFooter();
-  }
-  function checkY(needed = 20) {
-    if (y + needed > 272) newPage();
-  }
-  function spacer(h = 6) { y += h; }
-
-  function drawBg() {
-    doc.setFillColor(...BG);
-    doc.rect(0, 0, W, 297, "F");
-  }
-
-  function drawPageFooter() {
-    doc.setFillColor(...SURF); doc.rect(0, 282, W, 15, "F");
-    doc.setFillColor(...GOLD); doc.rect(0, 282, W, 0.5, "F");
-    doc.setFont("helvetica","normal"); doc.setFontSize(7); doc.setTextColor(...MUTED);
-    doc.text("CURIOUS AI — Career Intelligence Platform", 16, 290);
-    doc.text(new Date().toLocaleDateString("en-IN",{year:"numeric",month:"long",day:"numeric"}), W/2, 290, {align:"center"});
-    doc.text(`Page ${pageNum}`, W - 16, 290, {align:"right"});
-  }
-
-  function drawFirstHeader() {
-    drawBg();
-    doc.setFillColor(...SURF); doc.rect(0, 0, W, 46, "F");
-    doc.setFillColor(...GOLD); doc.rect(0, 0, W, 2.5, "F");
-
-    if (logoB64) {
-      try { doc.addImage(logoB64, "PNG", 13, 8, 22, 22); } catch(e) {}
-    }
-
-    doc.setFont("helvetica","bold"); doc.setFontSize(19); doc.setTextColor(...GOLD);
-    doc.text("CURIOUS AI", 38, 18);
-    doc.setFont("helvetica","normal"); doc.setFontSize(7.5); doc.setTextColor(...MUTED);
-    doc.text("Career Intelligence Platform", 38, 25);
-
-    doc.setFont("helvetica","bold"); doc.setFontSize(10); doc.setTextColor(...TXT);
-    doc.text(`${S.name}${S.city ? "  ·  " + S.city : ""}`, W - 14, 16, {align:"right"});
-    doc.setFont("helvetica","normal"); doc.setFontSize(7.5); doc.setTextColor(...MUTED);
-    doc.text(`Age ${S.age || "—"}   ·   ${S.phone || "—"}`, W - 14, 23, {align:"right"});
-    doc.text(S.email || "", W - 14, 29, {align:"right"});
-
-    doc.setDrawColor(45, 45, 45); doc.setLineWidth(0.3);
-    doc.line(14, 44, W - 14, 44);
-    y = 54;
-    drawPageFooter();
-  }
-
-  function drawContinuationHeader() {
-    doc.setFillColor(...SURF); doc.rect(0, 0, W, 17, "F");
-    doc.setFillColor(...GOLD); doc.rect(0, 0, W, 2, "F");
-    if (logoB64) {
-      try { doc.addImage(logoB64, "PNG", 13, 4, 9, 9); } catch(e) {}
-    }
-    doc.setFont("helvetica","bold"); doc.setFontSize(7); doc.setTextColor(...GOLD);
-    doc.text("CURIOUS AI", 25, 11);
-    doc.setFont("helvetica","normal"); doc.setTextColor(...MUTED);
-    doc.text(`${S.name} — Career Intelligence Report`, W - 14, 11, {align:"right"});
-    doc.setDrawColor(40, 40, 40); doc.setLineWidth(0.3);
-    doc.line(14, 15, W - 14, 15);
-    y = 24;
-  }
-
-  function sectionHead(title) {
-    checkY(20);
-    doc.setFillColor(...GOLD); doc.rect(14, y, 3.5, 8, "F");
-    doc.setFont("helvetica","bold"); doc.setFontSize(11); doc.setTextColor(...GOLD);
-    doc.text(title, 22, y + 6);
-    y += 14;
-  }
-
-  function divider(gap = 6) {
-    doc.setDrawColor(38, 38, 38); doc.setLineWidth(0.25);
-    doc.line(14, y, W - 14, y);
-    y += gap;
-  }
-
-  function cleanText(t) {
-    return (t || "")
-      .replace(/<[^>]+>/g, "")
-      .replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">")
-      .replace(/&nbsp;/g," ")
-      .trim();
-  }
-
-  function pdfSafe(t) {
-    return (t || "")
-      .replace(/÷/g, "/")
-      .replace(/×/g, "x")
-      .replace(/−/g, "-")
-      .replace(/–/g, "-")
-      .replace(/—/g, "-")
-      .replace(/→/g, "->")
-      .replace(/←/g, "<-")
-      .replace(/…/g, "...")
-      .replace(/’/g, "'")
-      .replace(/‘/g, "'")
-      .replace(/“/g, '"')
-      .replace(/”/g, '"')
-      .replace(/[^\x00-\x7F]/g, "");
-  }
-
-  function aptRow(label, val) {
-    checkY(12);
-    const barX = 72; const barW = W - barX - 28; const barH = 3.5;
-    doc.setFillColor(...SURF2); doc.roundedRect(14, y, W - 28, 10, 1.5, 1.5, "F");
-    doc.setFont("helvetica","normal"); doc.setFontSize(8.5); doc.setTextColor(...DIM);
-    doc.text(label, 19, y + 6.5);
-    doc.setFillColor(50, 50, 50); doc.roundedRect(barX, y + 3.2, barW, barH, 1, 1, "F");
-    const fc = val >= 70 ? GOLD : val >= 50 ? [245,166,35] : RED;
-    doc.setFillColor(...fc);
-    if (val > 0) doc.roundedRect(barX, y + 3.2, Math.max(barW * val / 100, 2), barH, 1, 1, "F");
-    doc.setFont("helvetica","bold"); doc.setFontSize(8.5); doc.setTextColor(...fc);
-    doc.text(`${val}%`, W - 18, y + 6.5, {align:"right"});
-    y += 13;
-  }
-
-  drawFirstHeader();
-
-  sectionHead("Stream Recommendation");
-
-  checkY(30);
-  doc.setFillColor(...SURF); doc.roundedRect(14, y, W - 28, 24, 3, 3, "F");
-  doc.setFillColor(...GOLD); doc.rect(14, y, 5, 24, "F");
-  doc.roundedRect(14, y, 5, 24, 2, 2, "F");
-  doc.setFont("helvetica","bold"); doc.setFontSize(22); doc.setTextColor(...GOLD);
-  doc.text(data?.streamRecommendation || "—", 25, y + 15);
-  doc.setFont("helvetica","normal"); doc.setFontSize(8); doc.setTextColor(...MUTED);
-  doc.text("RECOMMENDED STREAM", W - 18, y + 8, {align:"right"});
-  doc.setFontSize(9.5); doc.setTextColor(...DIM); doc.setFont("helvetica","bold");
-  doc.text(data?.subjectCombo || "—", W - 18, y + 18, {align:"right"});
-  y += 30;
-
-  const tags = data?.strengthsIdentified || [];
-  if (tags.length) {
-    checkY(14);
-    let tx = 14;
-    tags.forEach(tag => {
-      const tw = doc.getTextWidth(tag) + 8;
-      if (tx + tw > W - 14) { tx = 14; y += 10; checkY(12); }
-      doc.setFillColor(...SURF2); doc.roundedRect(tx, y, tw, 7, 2, 2, "F");
-      doc.setFont("helvetica","bold"); doc.setFontSize(7); doc.setTextColor(...GOLD);
-      doc.text(tag, tx + 4, y + 5);
-      tx += tw + 4;
-    });
-    y += 12;
-  }
-
-  checkY(18);
-  const metaItems = [
-    ["STUDENT", S.name],
-    ["CITY / SCHOOL", S.city || "—"],
-    ["AGE", S.age ? `${S.age} years` : "—"],
-    ["SESSION DATE", new Date().toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"})],
-  ];
-  const mW = (W - 28) / metaItems.length;
-  doc.setFillColor(...SURF2); doc.roundedRect(14, y, W - 28, 14, 2, 2, "F");
-  metaItems.forEach(([lbl, val], i) => {
-    const mx = 14 + i * mW + 5;
-    doc.setFont("helvetica","bold"); doc.setFontSize(6); doc.setTextColor(...MUTED);
-    doc.text(lbl, mx, y + 5);
-    doc.setFont("helvetica","bold"); doc.setFontSize(8); doc.setTextColor(...TXT);
-    doc.text(String(val), mx, y + 11);
-  });
-  y += 20;
-  divider(8);
-
-  sectionHead("Interest Profile");
-  const ipText = cleanText(data?.interestProfile || "");
-  if (ipText) {
-    const lines = doc.splitTextToSize(ipText, W - 32);
-    checkY(lines.length * 5.2 + 8);
-    doc.setFillColor(...SURF); doc.roundedRect(14, y, W - 28, lines.length * 5.2 + 8, 2, 2, "F");
-    doc.setFillColor(...GOLD); doc.rect(14, y, 3, lines.length * 5.2 + 8, "F");
-    doc.setFont("helvetica","normal"); doc.setFontSize(9); doc.setTextColor(...DIM);
-    doc.text(lines, 21, y + 7);
-    y += lines.length * 5.2 + 14;
-  }
-  divider(8);
-
-  sectionHead("Aptitude Scores");
-
-  const scores = [S.scores.numerical, S.scores.logical, S.scores.verbal, S.scores.abstract, S.scores.dataInt];
-  const overall = Math.round(scores.reduce((a,b)=>a+b,0) / scores.length);
-  checkY(18);
-  doc.setFillColor(...SURF); doc.roundedRect(14, y, W - 28, 14, 2, 2, "F");
-  doc.setFillColor(...GOLD); doc.rect(14, y, 3, 14, "F");
-  doc.setFont("helvetica","bold"); doc.setFontSize(8); doc.setTextColor(...MUTED);
-  doc.text("OVERALL APTITUDE SCORE", 22, y + 6);
-  doc.setFont("helvetica","bold"); doc.setFontSize(14); doc.setTextColor(...GOLD);
-  doc.text(`${overall}%`, W - 18, y + 10, {align:"right"});
-  const obx = 22; const obw = W - 60; const obh = 3;
-  doc.setFillColor(50,50,50); doc.roundedRect(obx, y + 9, obw, obh, 1, 1, "F");
-  doc.setFillColor(...(overall >= 70 ? GOLD : overall >= 50 ? [245,166,35] : RED));
-  doc.roundedRect(obx, y + 9, Math.max(obw * overall / 100, 2), obh, 1, 1, "F");
-  y += 20;
-  spacer(2);
-
-  aptRow("Numerical Reasoning",  S.scores.numerical);
-  spacer(2);
-  aptRow("Logical Thinking",     S.scores.logical);
-  spacer(2);
-  aptRow("Verbal Ability",       S.scores.verbal);
-  spacer(2);
-  aptRow("Abstract Reasoning",   S.scores.abstract);
-  spacer(2);
-  aptRow("Data Interpretation",  S.scores.dataInt);
-  spacer(6);
-  divider(8);
-
-  sectionHead("Aptitude Test — Question Review");
-
-  const questions  = S.questions || [];
-  const answers    = S.answers   || {};
-  const totalQ     = questions.length;
-  const answeredQ  = Object.keys(answers).length;
-  const correctQ   = questions.filter((q,i) => answers[i] === q.a).length;
-
-  checkY(14);
-  const qSummItems = [
-    ["TOTAL QUESTIONS", String(totalQ)],
-    ["ANSWERED", String(answeredQ)],
-    ["CORRECT", String(correctQ)],
-    ["SCORE", `${overall}%`],
-  ];
-  const qsW = (W - 28) / qSummItems.length;
-  doc.setFillColor(...SURF2); doc.roundedRect(14, y, W - 28, 12, 2, 2, "F");
-  qSummItems.forEach(([lbl, val], i) => {
-    const qx = 14 + i * qsW + 5;
-    doc.setFont("helvetica","bold"); doc.setFontSize(6); doc.setTextColor(...MUTED);
-    doc.text(lbl, qx, y + 4.5);
-    doc.setFont("helvetica","bold"); doc.setFontSize(9); doc.setTextColor(...GOLD);
-    doc.text(val, qx, y + 10);
-  });
-  y += 18;
-
-  if (totalQ === 0) {
-    checkY(14);
-    doc.setFont("helvetica","italic"); doc.setFontSize(9); doc.setTextColor(...MUTED);
-    doc.text("Aptitude test data not available for this session.", 14, y + 6);
-    y += 14;
-  } else {
-    questions.forEach((q, i) => {
-      const userAns    = answers[i];
-      const isRight    = userAns === q.a;
-      const answered   = userAns !== undefined;
-      const optLetters = ["A", "B", "C", "D"];
-
-      const qLines = doc.splitTextToSize(pdfSafe(q.q), W - 50);
-      let blockH = qLines.length * 5 + 16;
-      blockH += 22;
-      if (q.x) {
-        const exLines = doc.splitTextToSize(pdfSafe(q.x), W - 56);
-        blockH += exLines.length * 4.8 + 16;
-      }
-      blockH += 6;
-
-      checkY(blockH + 6);
-
-      const cardBg = !answered ? [26, 26, 26] : isRight ? [16, 30, 16] : [34, 16, 16];
-      doc.setFillColor(...cardBg);
-      doc.roundedRect(14, y, W - 28, blockH, 2.5, 2.5, "F");
-
-      const acc = !answered ? MUTED : isRight ? GREEN : RED;
-      doc.setFillColor(...acc);
-      doc.roundedRect(14, y, 4, blockH, 2, 2, "F");
-
-      const resultLabel = !answered ? "— N/A" : isRight ? "✓ CORRECT" : "✗ INCORRECT";
-      const resultColor = !answered ? MUTED   : isRight ? GREEN       : RED;
-      const resultBg    = !answered ? SURF3   : isRight ? [16,40,16]  : [40,16,16];
-      doc.setFontSize(6); doc.setFont("helvetica","bold");
-      const rTw = doc.getTextWidth(resultLabel) + 6;
-      doc.setFillColor(...resultBg);
-      doc.roundedRect(W - 14 - rTw, y + 4, rTw, 7, 1.5, 1.5, "F");
-      doc.setTextColor(...resultColor);
-      doc.text(resultLabel, W - 14 - rTw / 2, y + 9, {align:"center"});
-
-      const catTw = doc.getTextWidth((q.catL||"").toUpperCase()) + 6;
-      doc.setFillColor(...SURF3);
-      doc.roundedRect(W - 14 - rTw - catTw - 3, y + 4, catTw, 7, 1.5, 1.5, "F");
-      doc.setFont("helvetica","bold"); doc.setFontSize(6); doc.setTextColor(...MUTED);
-      doc.text((q.catL||"").toUpperCase(), W - 14 - rTw - catTw - 3 + catTw / 2, y + 9, {align:"center"});
-
-      doc.setFillColor(...SURF3);
-      doc.roundedRect(22, y + 4, 11, 7, 1.5, 1.5, "F");
-      doc.setFont("helvetica","bold"); doc.setFontSize(7); doc.setTextColor(...MUTED);
-      doc.text(`Q${i+1}`, 27.5, y + 9, {align:"center"});
-
-      doc.setFont("helvetica","bold"); doc.setFontSize(8.5); doc.setTextColor(...TXT);
-      doc.text(qLines, 37, y + 10);
-
-      let iy = y + qLines.length * 5 + 14;
-
-      doc.setFont("helvetica","bold"); doc.setFontSize(6); doc.setTextColor(...MUTED);
-      doc.text("OPTIONS", 22, iy);
-      iy += 4;
-
-      const colW  = (W - 50) / 2;
-      const colX1 = 22;
-      const colX2 = 22 + colW + 4;
-      const optH  = 7;
-      const optGap = 3;
-
-      [[0, 1], [2, 3]].forEach((pair, rowIdx) => {
-        const rowY = iy + rowIdx * (optH + optGap);
-        pair.forEach((j, colIdx) => {
-          if (j >= (q.o || []).length) return;
-          const optX         = colIdx === 0 ? colX1 : colX2;
-          const isCorrectOpt = (j === q.a);
-          const isStudentOpt = (answered && j === userAns);
-          const isWrongChoice = isStudentOpt && !isCorrectOpt;
-
-          const pillBg   = isCorrectOpt ? [16, 40, 16] : isWrongChoice ? [40, 16, 16] : SURF2;
-          doc.setFillColor(...pillBg);
-          doc.roundedRect(optX, rowY, colW, optH, 1.5, 1.5, "F");
-
-          const letterBg = isCorrectOpt ? [30, 70, 30] : isWrongChoice ? [70, 30, 30] : SURF3;
-          doc.setFillColor(...letterBg);
-          doc.roundedRect(optX + 1, rowY + 1, 6, optH - 2, 1, 1, "F");
-          doc.setFont("helvetica","bold"); doc.setFontSize(6);
-          const letterColor = isCorrectOpt ? GREEN : isWrongChoice ? RED : MUTED;
-          doc.setTextColor(...letterColor);
-          doc.text(optLetters[j], optX + 4, rowY + 5, {align:"center"});
-
-          const prefix       = isCorrectOpt ? "✓ " : isWrongChoice ? "✗ " : "";
-          const optTextColor = isCorrectOpt ? GREEN : isWrongChoice ? RED : MUTED;
-          doc.setFont("helvetica", isCorrectOpt || isWrongChoice ? "bold" : "normal");
-          doc.setFontSize(7);
-          doc.setTextColor(...optTextColor);
-          const optText = prefix + pdfSafe(q.o[j] || "");
-          const optLine = doc.splitTextToSize(optText, colW - 12)[0];
-          doc.text(optLine, optX + 9, rowY + 5);
-        });
-      });
-
-      iy += 2 * (optH + optGap) + 2;
-
-      if (q.x) {
-        const exLines = doc.splitTextToSize(pdfSafe(q.x), W - 56);
-        const exH = exLines.length * 4.8 + 12;
-        doc.setFillColor(28, 28, 16);
-        doc.roundedRect(22, iy, W - 36, exH, 2, 2, "F");
-        doc.setFillColor(...GOLD);
-        doc.rect(22, iy, 2.5, exH, "F");
-        doc.setFont("helvetica","bold"); doc.setFontSize(5.5); doc.setTextColor(...MUTED);
-        doc.text("EXPLANATION", 27, iy + 4);
-        doc.setFont("helvetica","italic"); doc.setFontSize(7.5);
-        doc.setTextColor(210, 210, 160);
-        doc.text(exLines, 27, iy + 9);
-        iy += exH + 3;
-      }
-
-      y = iy + 5;
-      spacer(3);
-    });
-  }
-  divider(8);
-
-  sectionHead("Career Choices — Your Top 5");
-  S.ranked.forEach((idx, r) => {
-    const p = S.pool[idx];
-    if (!p) return;
-    checkY(18);
-    doc.setFillColor(...SURF); doc.roundedRect(14, y, W - 28, 14, 2, 2, "F");
-    doc.setFillColor(...GOLD); doc.roundedRect(14, y, 14, 14, 2, 2, "F");
-    doc.setFont("helvetica","bold"); doc.setFontSize(9); doc.setTextColor(...BG);
-    doc.text(`#${r+1}`, 21, y + 9, {align:"center"});
-    doc.setFont("helvetica","bold"); doc.setFontSize(10); doc.setTextColor(...TXT);
-    doc.text(p.t || "", 33, y + 7);
-    doc.setFont("helvetica","normal"); doc.setFontSize(7.5); doc.setTextColor(...MUTED);
-    doc.text(p.d || "", 33, y + 12);
-    if (p.s) {
-      const stw = doc.getTextWidth(p.s) + 7;
-      doc.setFillColor(...SURF2); doc.roundedRect(W - 14 - stw, y + 4, stw, 6, 1.5, 1.5, "F");
-      doc.setFont("helvetica","bold"); doc.setFontSize(6.5); doc.setTextColor(...GOLD);
-      doc.text(p.s, W - 14 - stw/2, y + 8.5, {align:"center"});
-    }
-    y += 17;
-  });
-  spacer(4);
-  divider(8);
-
-  sectionHead("Career Guidance");
-
-  let allGuidanceText = "";
-  const guidanceEl = document.getElementById("guidanceText");
-  if (guidanceEl) {
-    allGuidanceText = guidanceEl.innerText || guidanceEl.textContent || "";
-  }
-  if (!allGuidanceText.trim()) {
-    allGuidanceText = cleanText(data?.detailedGuidance || "");
-  }
-
-  const guidanceParas = allGuidanceText
-    .split(/\n{2,}/)
-    .map(p => p.replace(/\n/g, " ").trim())
-    .filter(p => p.length > 8);
-
-  guidanceParas.forEach(para => {
-    const lines = doc.splitTextToSize(para, W - 38);
-    const cardH = lines.length * 5.2 + 10;
-    checkY(cardH + 6);
-    doc.setFillColor(...SURF); doc.roundedRect(14, y, W - 28, cardH, 2, 2, "F");
-    doc.setFillColor(...GOLD); doc.rect(14, y, 3, cardH, "F");
-    doc.setFont("helvetica","normal"); doc.setFontSize(8.5); doc.setTextColor(...DIM);
-    doc.text(lines, 22, y + 7);
-    y += cardH + 7;
-  });
-
-  spacer(8);
-  checkY(18);
-  doc.setFillColor(...SURF2); doc.roundedRect(14, y, W - 28, 14, 2, 2, "F");
-  doc.setFillColor(...GOLD); doc.rect(14, y, 3.5, 14, "F");
-  if (logoB64) { try { doc.addImage(logoB64,"PNG", 21, y + 2, 10, 10); } catch(e){} }
-  doc.setFont("helvetica","bold"); doc.setFontSize(9); doc.setTextColor(...GOLD);
-  doc.text("CURIOUS AI", 35, y + 7);
-  doc.setFont("helvetica","normal"); doc.setFontSize(7.5); doc.setTextColor(...MUTED);
-  doc.text("Career Intelligence Platform — Personalised Report for " + S.name, 35, y + 12);
-
-  const fetchImgB64 = async (url) => {
-    try {
-      const resp = await fetch(url);
-      const blob = await resp.blob();
-      const mime = blob.type || (url.endsWith(".png") ? "image/png" : "image/jpeg");
-      const b64 = await new Promise(res => {
-        const r = new FileReader();
-        r.onload = () => res(r.result);
-        r.readAsDataURL(blob);
-      });
-      return { b64, mime };
-    } catch(e) { return null; }
-  };
-
-  const [cmImg, elImg] = await Promise.all([
-    fetchImgB64("https://i.postimg.cc/t4qkQ7B7/CM.png"),
-    fetchImgB64("https://i.postimg.cc/9FJT9bYk/EL.jpg"),
-  ]);
-
-  if (cmImg) {
-    doc.addPage();
-    pageNum++;
-    try {
-      doc.addImage(cmImg.b64, "PNG", 0, 0, 210, 297);
-    } catch(e) {
-      try { doc.addImage(cmImg.b64, "JPEG", 0, 0, 210, 297); } catch(e2) {}
-    }
-  }
-
-  if (elImg) {
-    doc.addPage();
-    pageNum++;
-    try {
-      doc.addImage(elImg.b64, "JPEG", 0, 0, 210, 297);
-    } catch(e) {
-      try { doc.addImage(elImg.b64, "PNG", 0, 0, 210, 297); } catch(e2) {}
-    }
-  }
-
-  const filename = `CuriousAI_${S.name.replace(/\s+/g,"_")}_Report.pdf`;
-  const pdfBlob  = doc.output("blob");
-  const blobUrl  = URL.createObjectURL(pdfBlob);
-  const link     = document.createElement("a");
-  link.href      = blobUrl;
-  link.download  = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 8000);
 }
 
 /* ═══ INIT ════════════════════════════════════════════════ */
@@ -2441,7 +1697,7 @@ document.addEventListener("DOMContentLoaded",()=>{
     document.getElementById("rankHeading").focus({ preventScroll: true });
   });
 
-  document.getElementById("btnPDF").addEventListener("click",downloadPDF);
+  document.getElementById("btnReportPdf").addEventListener("click", downloadReport);
   document.getElementById("btnRestart").addEventListener("click",()=>window.location.reload());
 
   document.querySelectorAll(".dsn-link").forEach(a=>{
