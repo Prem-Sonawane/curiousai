@@ -1,0 +1,285 @@
+// Test only. Runs inside the page, after script.js. Draws every screen with a harmless
+// value and again with hostile values. Both must produce exactly the same elements and
+// attributes, and the hostile text must be visible as text.
+const PAYLOADS = {
+  img: `<img src=x onerror="globalThis.xss=true">`,
+  script: `<script>globalThis.xss=true</` + `script>`,
+  breakout: `</div><button>Injected</button>`,
+  svg: `<svg onload="globalThis.xss=true"></svg>`,
+  attribute: `" onmouseover="globalThis.xss=true" autofocus onfocus="globalThis.xss=true" x="`,
+  singleQuote: `' onclick='globalThis.xss=true' x='`,
+  symbols: `Tom & "Jerry" 'quoted' &amp; &lt;b&gt; 5 < 6 > 4`,
+  hindi: `नमस्ते "प्रिया" & <b>साथी</b>`,
+};
+const SAFE = "SAFEVALUE";
+
+const $ = (id) => document.getElementById(id);
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const results = [];
+const failures = [];
+const check = (ok, message) => { if (!ok) failures.push(message); };
+const record = (name, fn) => Promise.resolve().then(fn).then(
+  () => results.push(name),
+  (e) => failures.push(`${name}: ${e.stack || e}`),
+);
+
+// Tags, classes and attributes, without text. The test value itself becomes VALUE, so a
+// title attribute that holds it still matches, while an escape out of it does not.
+function skeleton(node, value) {
+  const attributes = [...node.attributes]
+    .map((a) => `${a.name}=${a.value.split(value).join("VALUE")}`).sort().join("|");
+  return `${node.tagName}[${attributes}](${[...node.children].map((c) => skeleton(c, value)).join(",")})`;
+}
+
+// draw(value) renders a screen and returns its root. `times` is how often the text must appear.
+async function surface(name, draw, { times = 1, expected = (v) => v } = {}) {
+  await record(name, async () => {
+    const safe = skeleton(await draw(SAFE), SAFE);
+    for (const [kind, value] of Object.entries(PAYLOADS)) {
+      const root = await draw(value);
+      const label = `${name} / ${kind}`;
+      const found = root.textContent.split(expected(value)).length - 1;
+      check(found === times, `${label}: text shown ${found} times, expected ${times}`);
+      check(skeleton(root, value) === safe, `${label}: elements or attributes changed`);
+      check(!root.querySelector("script, [onerror], [onload], [onclick], [onfocus], [onmouseover], [autofocus]"), `${label}: active content created`);
+      check(![...root.querySelectorAll("button")].some((b) => b.textContent === "Injected"), `${label}: button injected`);
+    }
+  });
+}
+
+const NUMBERS = { numerical: 80, logical: 60, verbal: 40, abstract: 100, dataInt: 0 };
+const pool = (v) => Array.from({ length: 10 }, () => ({ e: v, t: v, d: v, s: v }));
+const report = (v, stream = v) => ({
+  streamRecommendation: stream, subjectCombo: v, interestProfile: v, strengthsIdentified: [v, v],
+  detailedGuidance: `${v}\n\n${v}`, streamScores: { science: 1, commerce: 2, arts: 3 },
+});
+const session = (v, extra) => ({
+  name: v, age: v, phone: v, email: v, city: v, scores: NUMBERS, ranked: [0, 1], pool: pool(v), reportData: report(v), ...extra,
+});
+const request = (v, status) => ({ name: v, age: v, phone: v, email: v, city: v, status });
+const clearChat = () => $("chatFeed").replaceChildren();
+const stubGemini = (fn) => { globalThis.gemini = fn; };
+
+async function run() {
+  VOICE.speak = () => {};
+
+  // ---- Local OTP bypass (this page is on 127.0.0.1) ----
+  await record("local OTP bypass", async () => {
+    const fill = { nameInput: PAYLOADS.img, ageInput: "15", phoneInput: "9999999999", emailInput: "<b>@x.y", cityInput: PAYLOADS.breakout };
+    for (const [id, value] of Object.entries(fill)) $(id).value = value;
+    check($("btnTestStudent"), "bypass button missing");
+    $("btnTestStudent").click();
+    check($("sbStudent").textContent === "Test Student", "bypass identity");
+    check(document.querySelector(".dev-banner")?.textContent.includes("OTP bypassed"), "bypass banner");
+    check(!$("app").classList.contains("hidden"), "bypass did not open the app");
+    check(ops.length === 0, `bypass used the database: ${ops}`);
+    S.isTestStudent = false;
+  });
+
+  // ---- Student screens ----
+  await record("onboarding and OTP flow", async () => {
+    $("onboarding").style.display = "";
+    $("btnBegin").click();
+    await wait(20);
+    check(ops.includes("sendOTP"), "normal OTP was not requested");
+    $("otpInput").value = "123456";
+    $("btnVerifyOTP").click();
+    await wait(20);
+    check(!$("waitingScreen").classList.contains("hidden"), "waiting screen not shown");
+    check($("waitDetails").textContent.includes(PAYLOADS.img) && $("waitDetails").textContent.includes(PAYLOADS.breakout), "waiting details");
+    $("waitingScreen").classList.add("hidden");
+  });
+
+  await surface("waiting screen", (v) => { S.name = S.phone = S.city = v; showWaitingScreen("u1"); return $("waitDetails"); }, { times: 3 });
+  $("waitingScreen").classList.add("hidden");
+
+  await surface("chat: student name in opening question", (v) => {
+    clearChat(); S.name = v; startConversation(); return $("chatFeed");
+  });
+  await surface("chat: student answer", (v) => { clearChat(); addUserMsg(v); return $("chatFeed"); });
+  await surface("chat: AI reply", async (v) => {
+    clearChat(); S.history = [{ role: "user", content: "x" }]; S.qCount = 1;
+    stubGemini(async () => v);
+    addAIMsg(await askConversationQuestion());
+    return $("chatFeed");
+  });
+  const failing = (v) => stubGemini(async () => { throw new Error(v); });
+  const realAsk = askConversationQuestion;
+  for (const [name, input, send] of [["chat box", "chatTA", "sendBtn"], ["hybrid box", "hybridTA", "hybridSendBtn"]]) {
+    await surface(`chat: error, ${name}`, async (v) => {
+      clearChat(); S.convDone = false;
+      globalThis.askConversationQuestion = async () => { throw new Error(v); };
+      $(input).value = "hello"; $(send).disabled = false; $(send).click();
+      await wait(5);
+      return $("chatFeed");
+    });
+  }
+  await surface("chat: voice transcript and voice error", async (v) => {
+    clearChat(); S.convDone = false; VOICE._ttsPlaying = false;
+    globalThis.askConversationQuestion = async () => { throw new Error(v); };
+    $("micBtn").disabled = false;
+    VOICE.start = (done) => { setTimeout(() => done(v)); return true; };
+    $("micBtn").click();
+    await wait(10);
+    return $("chatFeed");
+  }, { times: 2 });
+  globalThis.askConversationQuestion = realAsk;
+  await record("chat: line breaks kept", () => {
+    clearChat(); addUserMsg("one\ntwo\n\nthree");
+    check($("chatFeed").querySelectorAll("br").length === 3, "line breaks");
+  });
+
+  await surface("aptitude question", (v) => {
+    S.questions = Array.from({ length: 10 }, () => ({ q: v, o: [v, v, v, v], a: 0, cat: "verbal", catL: v }));
+    S.curQ = 0; S.answers = {}; buildDots(); renderQ();
+    return $("questionBlock");
+  }, { times: 6 });
+  await record("aptitude handlers", () => {
+    document.querySelectorAll(".q-opt")[2].click();
+    check(S.answers[0] === 2 && document.querySelectorAll(".q-opt")[2].classList.contains("selected"), "option click");
+    document.querySelectorAll(".apt-dot")[4].click();
+    check(S.curQ === 4, "dot click");
+  });
+
+  S.history = []; S.scores = { ...NUMBERS };
+  await surface("career cards", async (v) => {
+    stubGemini(async () => JSON.stringify(pool(v)));
+    await initProfessions();
+    return $("profGrid");
+  }, { times: 40 });
+  await surface("ranked career slots", async (v) => {
+    stubGemini(async () => JSON.stringify(pool(v)));
+    await initProfessions();
+    document.querySelectorAll(".prof-card")[3].click();
+    return document.querySelector('.pp-slot[data-r="1"]');
+  }, { times: 2 });
+  await record("career handlers", () => {
+    document.querySelectorAll(".prof-card")[5].click();
+    check(S.ranked.join() === "3,5", "select careers");
+    document.querySelector('.pp-slot[data-r="1"]').click();
+    check(S.ranked.join() === "5", "remove from slot");
+    check(document.querySelectorAll(".pc-rank-badge").length === 1, "rank badge");
+    [0, 1, 2, 3].forEach((i) => document.querySelectorAll(".prof-card")[i].click());
+    check(!$("btnGenerate").disabled, "generate enabled after five");
+  });
+  await surface("career error", async (v) => { failing(v); await initProfessions(); return $("profGrid"); });
+
+  // ---- Report ----
+  S.ranked = [0, 1]; S.pool = pool("x");
+  await surface("report error", async (v) => { failing(v); S.generatingReport = false; await generateReport(); return $("dashLoading"); });
+  await record("report retry button", async () => {
+    let calls = 0;
+    stubGemini(async () => { calls++; return JSON.stringify(report("ok", "Commerce")); });
+    $("retryReportBtn").click();
+    check($("dashLoading").querySelector(".dl-spinner"), "spinner restored");
+    await wait(20);
+    check(calls === 1 && $("dhStream").textContent === "Commerce", "retry did not produce a report");
+  });
+
+  const showReport = (stream) => (v) => {
+    Object.assign(S, { name: v, city: v, scores: { ...NUMBERS }, pool: pool(v), ranked: [0, 1] });
+    renderDashboard(report(v, stream(v)));
+    return $("dashContent");
+  };
+  // stream, combo, name, city, interest, 2 strengths, 2 x 3 career fields, 2 paragraphs
+  await surface("report: unknown stream", showReport((v) => v), { times: 15 });
+  await surface("report: Commerce", showReport(() => "Commerce"), { times: 14 });
+  await surface("report: Science", showReport((v) => `Science ${v}`), { times: 15 });
+  await surface("report: scores", (v) => {
+    S.scores = { numerical: v, logical: v, verbal: v, abstract: v, dataInt: v };
+    renderDashboard(report("x", "Arts"));
+    return $("aptScoreGrid");
+  }, { times: 6, expected: () => "0%" }); // five scores and the overall line
+
+  // ---- Admin ----
+  const admin = (rows) => { docs.completedSessions = rows.map((data, i) => ({ id: `real-${i}`, data })); listenCompletedSessions(); return $("admGrid"); };
+  // name, city, stream, age, phone, email
+  await surface("admin: student card", (v) => admin([session(v)]), { times: 6 });
+  await surface("admin: card grouped by stream", (v) => { _currentSort = "stream"; return admin([session(v)]); }, { times: 6 });
+  await surface("admin: card grouped by date", (v) => { _currentSort = "date"; return admin([session(v)]); }, { times: 6 });
+  await record("admin: folder toggle", () => {
+    const folder = document.querySelector(".adm-folder");
+    folder.querySelector(".adm-folder-header").click();
+    check(!folder.querySelector(".adm-folder-body").classList.contains("open") && !folder.querySelector("svg").classList.contains("open"), "folder did not close");
+    _currentSort = "none";
+  });
+  await record("admin: email tooltip holds the exact value", () => {
+    for (const v of Object.values(PAYLOADS)) {
+      admin([session(v)]);
+      const tip = $("admGrid").querySelector(".adm-card-info-val[title]");
+      check(tip.title === v && tip.attributes.length === 2, "email tooltip");
+    }
+  });
+  await record("admin: hostile scores become numbers", () => {
+    admin([session("x", { scores: { numerical: `1%;background:url(x)`, logical: PAYLOADS.img, verbal: 999, abstract: -5, dataInt: 50 } })]);
+    const widths = [...document.querySelectorAll(".adm-card-apt-fill")].map((n) => n.style.width);
+    check(widths.join() === "0%,0%,100%,0%,50%", `widths ${widths}`);
+  });
+
+  const requests = (v, status) => { docs.sessionRequests = [{ id: "real-id", data: request(v, status) }]; listenPendingRequests(); listenSessionHistory(); };
+  await surface("admin: pending request", (v) => { requests(v, "pending"); return $("pendingRequestsGrid"); }, { times: 5 });
+  await surface("admin: approved history", (v) => { $("admTabApproved").click(); requests(v, "approved"); return $("admHistoryGrid"); }, { times: 5 });
+  await surface("admin: rejected history", (v) => { $("admTabRejected").click(); requests(v, "rejected"); return $("admHistoryGrid"); }, { times: 5 });
+
+  await record("admin: buttons act on the real record, even with a forged id", async () => {
+    const forged = { ...request("x", "pending"), id: "victim", _docId: "victim" };
+    const press = async (selector) => { ops.length = 0; document.querySelector(selector).click(); await wait(5); return ops.join(); };
+    docs.sessionRequests = [{ id: "real-id", data: forged }];
+    listenPendingRequests();
+    check(await press(".adm-req-approve") === "update sessionRequests/real-id approved", `approve: ${ops}`);
+    listenPendingRequests();
+    check(await press(".adm-req-reject") === "update sessionRequests/real-id rejected", `reject: ${ops}`);
+    docs.sessionRequests = [{ id: "real-id", data: { ...forged, status: "rejected" } }];
+    listenSessionHistory();
+    check((await press(".adm-history-delete")).endsWith("delete sessionRequests/real-id"), `history delete: ${ops}`);
+    admin([session("x", { _docId: "victim" })]);
+    check((await press(".adm-card-delete")).endsWith("delete completedSessions/real-0"), `session delete: ${ops}`);
+  });
+
+  await record("admin: one malformed record does not hide the others", () => {
+    const bad = { name: { a: 1 }, city: [1], age: {}, phone: null, email: true, scores: "x", reportData: { streamRecommendation: { toLowerCase: 1 } }, completedAt: { toDate: "x" }, pool: "x", ranked: {} };
+    admin([bad, session("Good"), {}]);
+    check(document.querySelectorAll(".adm-card").length === 3, "session cards");
+    docs.sessionRequests = ["pending", "approved"].flatMap((status) => [
+      { id: "a", data: { ...bad, status, createdAt: { toDate: 1 } } }, { id: "b", data: request("Good", status) }]);
+    listenPendingRequests(); $("admTabApproved").click(); listenSessionHistory();
+    check(document.querySelectorAll(".adm-req-card").length === 2, "pending cards");
+    check(document.querySelectorAll(".adm-history-card").length === 2, "history cards");
+  });
+
+  await surface("admin: opened student report", (v) => {
+    admin([session(v)]);
+    document.querySelector(".adm-card").click();
+    check(!$("dashboard").classList.contains("hidden"), "card click did not open the report");
+    check($("dsStudentName").textContent === `${v} · ${v}`, "report heading");
+    return $("dashContent");
+  }, { times: 15 });
+  await record("admin: malformed stored report still opens and back button works", () => {
+    openStudentReport({ name: { a: 1 }, ranked: "x", pool: [null], scores: null, reportData: { strengthsIdentified: "x", detailedGuidance: 5, interestProfile: {} } });
+    $("btnBackAdmin").click();
+    check(!$("adminDashboard").classList.contains("hidden"), "back button");
+  });
+
+  // ---- PDF ----
+  await record("PDF download", async () => {
+    const names = [];
+    HTMLAnchorElement.prototype.click = function () { names.push(this.download); };
+    S.questions = [];
+    for (const v of Object.values(PAYLOADS)) {
+      openStudentReport({ ...session(v), reportData: report(v, "Commerce") });
+      const before = document.querySelectorAll("*").length;
+      pdfText.length = 0; names.length = 0;
+      await downloadPDF();
+      check(pdfText.includes(v), "student text missing from the PDF");
+      check(pdfText.some((t) => t.startsWith("One thing worth knowing")), "guidance note missing from the PDF");
+      check(names.length === 1 && names[0].startsWith("CuriousAI_") && names[0].endsWith("_Report.pdf"), "download name");
+      check(document.querySelectorAll("*").length === before, "PDF flow left elements behind");
+    }
+  });
+
+  await wait(300); // time for any injected image to fail and fire its handler
+  check(globalThis.xss === undefined, "hostile code ran");
+}
+
+addEventListener("load", () => run().catch((e) => failures.push(String(e.stack || e)))
+  .then(() => fetch("/result", { method: "POST", body: JSON.stringify({ results, failures, xss: globalThis.xss ?? null }) })));

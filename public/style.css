@@ -3107,3 +3107,12 @@ input:checked + .toggle-slider:before {
   transform: translateX(20px);
   background-color: #0a0a0a;
 }
+
+/* ═══ LOCAL DEVELOPMENT ONLY (OTP bypass) ═══ */
+.dev-btn { margin-top: 0.5rem; border-style: dashed; }
+.dev-banner {
+  position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%);
+  z-index: 10000; pointer-events: none; white-space: nowrap;
+  background: #b91c1c; color: #fff; padding: 4px 12px; border-radius: 999px;
+  font-size: 0.75rem; font-weight: 600;
+}

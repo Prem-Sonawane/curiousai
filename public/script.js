@@ -35,6 +35,11 @@ const CONFIG = {
   TTS_URL:        "/api/tts",
 };
 
+/* LOCAL DEVELOPMENT ONLY — see DEVELOPMENT.md.
+   Exact hostname match. Never widen this to suffixes, patterns, query
+   parameters or stored flags: it must stay false on every deployed host. */
+const IS_LOCAL_DEV = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+
 /* ═══ STATE ═══════════════════════════════════════════════ */
 const S = {
   name:"", age:"", phone:"", email:"", city:"", theme:"dark",
@@ -45,6 +50,50 @@ const S = {
   reportData:null, charts:{},
   generatingReport: false, // prevent multiple retries
 };
+
+/* ═══ SAFE RENDERING ═════════════════════════════════════════
+   Never build HTML from strings in this file or use APIs that parse HTML.
+   Student, AI and database values reach the page only as text nodes.
+   tests/frontend enforces this. */
+
+// Creates an element. String children become text, never markup.
+function el(tag, className, ...children) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children);
+  return node;
+}
+
+// As el(), with inline CSS. Pass only CSS written in this file, never data.
+function styledEl(tag, className, css, ...children) {
+  const node = el(tag, className, ...children);
+  node.style.cssText = css;
+  return node;
+}
+
+// Text for display. Anything that is not text or a number (for example a database
+// map or list) becomes "", so one malformed record cannot break a whole screen.
+function plain(value) {
+  return typeof value === "string" || Number.isFinite(value) ? String(value) : "";
+}
+
+// A score that is safe to use in a style: always a number from 0 to 100.
+function percent(value) {
+  const n = typeof value === "string" ? Number(value) : value;
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0;
+}
+
+function initialsOf(name) {
+  return (plain(name) || "?").split(" ").map(w => w[0]).join("").toUpperCase().slice(0, 2);
+}
+
+function textWithBreaks(text) {
+  return text.split("\n").flatMap((line, i) => i ? [el("br"), line] : [line]);
+}
+
+function chatErrorBubble(message) {
+  return el("div", "msg msg-ai", styledEl("div", "msg-bub", "color:var(--red)", "Error: " + message));
+}
 
 /* ═══════════════════════════════════════════════════════════
    Gemini – now calls our own serverless function with model & purpose
@@ -350,7 +399,7 @@ const VOICE = {
   speak(text) {
     if (S.convMode === 'chat') return;
 
-    let clean = cleanForTTS(text);
+    let clean = cleanForTTS(text.replace(/<[^>]+>/g, '')); // do not read tags aloud
     if (!clean) return;
 
     if (clean.length > 4800) {
@@ -530,20 +579,21 @@ function initOnboarding() {
   const cityEl  = document.getElementById("cityInput");
   const errEl   = document.getElementById("obErr");
 
-  function begin() {
+  // Validates the form and copies it into S. Returns false if anything is invalid.
+  function readForm() {
     const n = nameEl.value.trim();
     const a = ageEl.value.trim();
     const p = phoneEl.value.trim();
     const e = emailEl.value.trim();
     const c = cityEl.value.trim();
 
-    if (!n) { errEl.textContent = "Name is required."; nameEl.focus(); return; }
-    if (!a || isNaN(a) || +a < 10 || +a > 20) { errEl.textContent = "Please enter a valid age (10–20)."; ageEl.focus(); return; }
-    if (!p) { errEl.textContent = "Phone number is required."; phoneEl.focus(); return; }
-    if (!/^\d{10}$/.test(p)) { errEl.textContent = "Enter a valid 10-digit phone number."; phoneEl.focus(); return; }
-    if (!e) { errEl.textContent = "Email ID is required."; emailEl.focus(); return; }
-    if (!/^\S+@\S+\.\S+$/.test(e)) { errEl.textContent = "Enter a valid email address."; emailEl.focus(); return; }
-    if (!c) { errEl.textContent = "City / School is required."; cityEl.focus(); return; }
+    if (!n) { errEl.textContent = "Name is required."; nameEl.focus(); return false; }
+    if (!a || isNaN(a) || +a < 10 || +a > 20) { errEl.textContent = "Please enter a valid age (10–20)."; ageEl.focus(); return false; }
+    if (!p) { errEl.textContent = "Phone number is required."; phoneEl.focus(); return false; }
+    if (!/^\d{10}$/.test(p)) { errEl.textContent = "Enter a valid 10-digit phone number."; phoneEl.focus(); return false; }
+    if (!e) { errEl.textContent = "Email ID is required."; emailEl.focus(); return false; }
+    if (!/^\S+@\S+\.\S+$/.test(e)) { errEl.textContent = "Enter a valid email address."; emailEl.focus(); return false; }
+    if (!c) { errEl.textContent = "City / School is required."; cityEl.focus(); return false; }
 
     errEl.textContent = "";
     S.name  = n;
@@ -551,9 +601,14 @@ function initOnboarding() {
     S.phone = p;
     S.email = e;
     S.city  = c;
-
-    sendOTP(p);
+    return true;
   }
+
+  function begin() {
+    if (readForm()) sendOTP(S.phone);
+  }
+
+  if (IS_LOCAL_DEV) addTestStudentButton(readForm);
 
   document.getElementById("btnBegin").addEventListener("click", begin);
   nameEl.addEventListener ("keydown", e => { if (e.key==="Enter") ageEl.focus(); });
@@ -561,6 +616,47 @@ function initOnboarding() {
   phoneEl.addEventListener("keydown", e => { if (e.key==="Enter") emailEl.focus(); });
   emailEl.addEventListener("keydown", e => { if (e.key==="Enter") cityEl.focus(); });
   cityEl.addEventListener ("keydown", e => { if (e.key==="Enter") begin(); });
+}
+
+/* ═══ LOCAL DEVELOPMENT ONLY: OTP BYPASS ═════════════════════ */
+function addTestStudentButton(readForm) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "btnTestStudent";
+  btn.className = "ob-admin-btn dev-btn";
+  btn.textContent = "Continue as test student";
+  btn.addEventListener("click", () => {
+    if (readForm()) enterAsTestStudent();
+  });
+  document.getElementById("obErr").after(btn);
+}
+
+// No Firebase sign-in, no session request, no auto-approve, no Firestore writes.
+function enterAsTestStudent() {
+  if (!IS_LOCAL_DEV) return;
+
+  // Fake identity replaces what was typed (age is kept), so no personal
+  // details reach the AI endpoints or the PDF.
+  S.isTestStudent = true;
+  S.firebaseUid = "local-test-student";
+  S.name  = "Test Student";
+  S.phone = "0000000000";
+  S.email = "test-student@example.invalid";
+  S.city  = "Test City";
+
+  const banner = document.createElement("div");
+  banner.className = "dev-banner";
+  banner.textContent = "Local development mode — OTP bypassed";
+  document.body.appendChild(banner);
+
+  document.getElementById("onboarding").style.display = "none";
+  document.getElementById("app").classList.remove("hidden");
+  document.getElementById("sbStudent").textContent = S.name;
+  markActive("conversation");
+  setSidebarStep("aptitude","locked");
+  setSidebarStep("professions","locked");
+  setSidebarStep("report","locked");
+  startConversation();
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -713,11 +809,11 @@ function showWaitingScreen(uid) {
   document.getElementById("otpScreen").classList.add("hidden");
 
   const detailsEl = document.getElementById("waitDetails");
-  detailsEl.innerHTML = `
-    <div class="wait-detail-item"><span class="wait-detail-label">NAME</span><span class="wait-detail-val">${S.name}</span></div>
-    <div class="wait-detail-item"><span class="wait-detail-label">PHONE</span><span class="wait-detail-val">+91${S.phone}</span></div>
-    <div class="wait-detail-item"><span class="wait-detail-label">CITY</span><span class="wait-detail-val">${S.city}</span></div>
-  `;
+  detailsEl.replaceChildren(...[
+    ["NAME", S.name], ["PHONE", "+91" + S.phone], ["CITY", S.city],
+  ].map(([label, value]) => el("div", "wait-detail-item",
+    el("span", "wait-detail-label", label),
+    el("span", "wait-detail-val", value))));
 
   document.getElementById("waitRejected").classList.add("hidden");
   document.getElementById("waitStatusLabel").textContent = "Pending review…";
@@ -893,7 +989,6 @@ function setInputState(locked) {
 
 function cleanForTTS(text) {
   return text
-    .replace(/<[^>]+>/g, '')
     .replace(/\*\*(.*?)\*\*/g, '$1')
     .replace(/\*(.*?)\*/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
@@ -920,11 +1015,11 @@ function cleanForTTS(text) {
 
 function addAIMsg(text) {
   const feed=document.getElementById("chatFeed");
-  const d=document.createElement("div"); d.className="msg msg-ai";
-  const displayText = cleanForTTS(text);
-  const _fmt = displayText.split("\n\n").join("<br><br>").split("\n").join("<br>");
-  d.innerHTML = '<img src="https://i.postimg.cc/pdx6CC83/Gemini-Generated-Image-rooaqqrooaqqrooa-removebg-preview.png" alt="Curious AI" class="msg-av"><div class="msg-bub">' + _fmt + '</div>';
-  feed.appendChild(d); scrollFeed();
+  const avatar = el("img", "msg-av");
+  avatar.src = "https://i.postimg.cc/pdx6CC83/Gemini-Generated-Image-rooaqqrooaqqrooa-removebg-preview.png";
+  avatar.alt = "Curious AI";
+  feed.appendChild(el("div", "msg msg-ai", avatar, el("div", "msg-bub", ...textWithBreaks(cleanForTTS(text)))));
+  scrollFeed();
   if (S.convMode !== 'chat') {
     VOICE.speak(text);
   }
@@ -937,11 +1032,9 @@ function addAIMsg(text) {
 }
 function addUserMsg(text) {
   const feed=document.getElementById("chatFeed");
-  const d=document.createElement("div"); d.className="msg msg-user";
-  d.innerHTML = '<div class="msg-bub">' + esc(text).split("\n").join("<br>") + '</div>';
-  feed.appendChild(d); scrollFeed();
+  feed.appendChild(el("div", "msg msg-user", el("div", "msg-bub", ...textWithBreaks(text))));
+  scrollFeed();
 }
-function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
 function scrollFeed(){const el=document.getElementById("chatFeed");el.scrollTop=el.scrollHeight;}
 function setTyping(v){document.getElementById("chatTyping").classList.toggle("hidden",!v);}
 
@@ -985,10 +1078,7 @@ async function sendMessage() {
     if (S.convMode === 'chat' && !S.convDone) setLock(false);
   } catch(err){
     setTyping(false);
-    const _ef=document.getElementById('chatFeed');
-    const _ed=document.createElement('div'); _ed.className='msg msg-ai';
-    _ed.innerHTML='<div class="msg-bub" style="color:var(--red)">Error: '+esc(err.message)+'</div>';
-    _ef.appendChild(_ed); scrollFeed();
+    document.getElementById('chatFeed').appendChild(chatErrorBubble(err.message)); scrollFeed();
     VOICE._ttsPlaying=false; VOICE._ttsQueue=[];
     if(!S.convDone){
       setLock(false);
@@ -1010,7 +1100,7 @@ function initAptitude(){
   buildDots(); renderQ(); startTimer();
 }
 function buildDots(){
-  const row=document.getElementById("aptDotsRow"); row.innerHTML="";
+  const row=document.getElementById("aptDotsRow"); row.replaceChildren();
   S.questions.forEach((_,i)=>{
     const d=document.createElement("div"); d.className="apt-dot"; d.dataset.i=i;
     d.addEventListener("click",()=>{S.curQ=i;renderQ();});
@@ -1031,7 +1121,7 @@ function renderQ(){
   document.getElementById("qbCat").textContent=q.catL;
   document.getElementById("qbNum").textContent=`${String(S.curQ+1).padStart(2,"0")} / 10`;
   document.getElementById("qbText").textContent=q.q;
-  const opts=document.getElementById("qbOptions"); opts.innerHTML="";
+  const opts=document.getElementById("qbOptions"); opts.replaceChildren();
   q.o.forEach((opt,i)=>{
     const b=document.createElement("button"); b.className="q-opt";
     if(S.answers[S.curQ]===i)b.classList.add("selected");
@@ -1084,12 +1174,10 @@ async function initProfessions() {
   document.getElementById("btnGenerate").disabled = true;
 
   // Show loading skeletons
-  grid.innerHTML = "";
+  grid.replaceChildren();
   for (let i = 0; i < 10; i++) {
-    const sk = document.createElement("div");
-    sk.className = "prof-card prof-skeleton";
-    sk.innerHTML = `<div class="sk-emoji"></div><div class="sk-title"></div><div class="sk-desc"></div>`;
-    grid.appendChild(sk);
+    grid.appendChild(el("div", "prof-card prof-skeleton",
+      el("div", "sk-emoji"), el("div", "sk-title"), el("div", "sk-desc")));
   }
 
   try {
@@ -1167,26 +1255,23 @@ Output must be a JSON array of 10 objects. Do not include any other text.`;
     }
     S.pool = pool;
 
-    grid.innerHTML = "";
+    grid.replaceChildren();
     pool.forEach((p, i) => {
-      const card = document.createElement("div");
-      card.className = "prof-card";
+      const c = careerText(p);
+      const card = el("div", "prof-card",
+        el("span", "pc-emoji", c.emoji),
+        el("div", "pc-title", c.title),
+        el("div", "pc-desc", c.desc),
+        el("div", "pc-stream", c.stream));
       card.dataset.i = i;
       card.style.animationDelay = `${i * 0.05}s`;
-      card.innerHTML = `
-        <span class="pc-emoji">${p.e || "📌"}</span>
-        <div class="pc-title">${p.t || "Career"}</div>
-        <div class="pc-desc">${p.d || ""}</div>
-        <div class="pc-stream">${p.s || "Any"}</div>`;
       card.addEventListener("click", () => toggleProf(i, card));
       grid.appendChild(card);
     });
   } catch (err) {
     console.error("Career generation failed:", err);
-    grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; color:var(--red); padding: 2rem;">
-      ⚠️ Could not generate personalised careers: ${err.message}<br>
-      Please try again later.
-    </div>`;
+    grid.replaceChildren(styledEl("div", "", "grid-column:1/-1; text-align:center; color:var(--red); padding: 2rem;",
+      `⚠️ Could not generate personalised careers: ${err.message}`, el("br"), "Please try again later."));
     document.getElementById("btnGenerate").disabled = true;
     return;
   }
@@ -1195,6 +1280,16 @@ Output must be a JSON array of 10 objects. Do not include any other text.`;
     markDone("professions");
     markActive("report");
     showDashboard();
+  };
+}
+
+// Career values come from the AI or the database. Never trust their type.
+function careerText(p) {
+  return {
+    emoji:  plain(p?.e) || "📌",
+    title:  plain(p?.t) || "Career",
+    desc:   plain(p?.d),
+    stream: plain(p?.s) || "Any",
   };
 }
 
@@ -1219,10 +1314,10 @@ function toggleProf(i, card) {
 }
 
 function fillSlot(rank, idx) {
-  const p = S.pool[idx];
+  const c = careerText(S.pool[idx]);
   const slot = document.querySelector(`.pp-slot[data-r="${rank}"]`);
   slot.className = "pp-slot filled";
-  slot.innerHTML = `<span class="pps-n">#${rank}</span><span class="pps-e">${p.e}</span><span class="pps-l">${p.t}</span>`;
+  slot.replaceChildren(el("span", "pps-n", `#${rank}`), el("span", "pps-e", c.emoji), el("span", "pps-l", c.title));
   slot.onclick = () => {
     const card = document.querySelector(`.prof-card[data-i="${idx}"]`);
     if (card) toggleProf(idx, card);
@@ -1232,7 +1327,7 @@ function resetSlots() {
   for (let r = 1; r <= 5; r++) {
     const s = document.querySelector(`.pp-slot[data-r="${r}"]`);
     s.className = "pp-slot";
-    s.innerHTML = `<span class="pps-n">#${r}</span><span class="pps-l">Not selected</span>`;
+    s.replaceChildren(el("span", "pps-n", `#${r}`), el("span", "pps-l", "Not selected"));
     s.onclick = null;
   }
 }
@@ -1272,6 +1367,7 @@ function showDashboard() {
 }
 
 async function saveSessionToAdmin(reportData) {
+  if (S.isTestStudent) return; // local test sessions are never stored
   try {
     const uid = S.firebaseUid || fbAuth.currentUser?.uid || ("local_" + Date.now());
     await fbDb.collection("completedSessions").add({
@@ -1463,28 +1559,23 @@ IMPORTANT: Do not use double quotes (") anywhere inside the string values. Use a
   } catch (err) {
     console.error("Report generation failed:", err);
     // Show error message with a retry button
-    document.getElementById("dashLoading").innerHTML = `
-      <div style="text-align:center;">
-        <p style="color:var(--red); font-size:1rem; font-family:var(--mono); margin-bottom:1rem;">
-          Report generation failed: ${err.message}
-        </p>
-        <button id="retryReportBtn" class="btn" style="background:var(--gold); color:#0a0a0a; padding:0.6rem 1.5rem; border-radius:2rem; font-size:0.9rem; cursor:pointer;">
-          ⟳ Try Again
-        </button>
-      </div>
-    `;
-    const retryBtn = document.getElementById("retryReportBtn");
-    if (retryBtn) {
-      retryBtn.addEventListener("click", () => {
-        document.getElementById("dashLoading").innerHTML = `
-          <div class="dl-spinner"></div>
-          <p class="dl-title">Generating your report</p>
-          <p class="dl-sub">Combining conversation insights, aptitude data, and career preferences…</p>
-        `;
-        S.generatingReport = false;
-        generateReport();
-      });
-    }
+    const loading = document.getElementById("dashLoading");
+    const retryBtn = styledEl("button", "btn",
+      "background:var(--gold); color:#0a0a0a; padding:0.6rem 1.5rem; border-radius:2rem; font-size:0.9rem; cursor:pointer;",
+      "⟳ Try Again");
+    retryBtn.id = "retryReportBtn";
+    retryBtn.addEventListener("click", () => {
+      loading.replaceChildren(
+        el("div", "dl-spinner"),
+        el("p", "dl-title", "Generating your report"),
+        el("p", "dl-sub", "Combining conversation insights, aptitude data, and career preferences…"));
+      S.generatingReport = false;
+      generateReport();
+    });
+    loading.replaceChildren(styledEl("div", "", "text-align:center;",
+      styledEl("p", "", "color:var(--red); font-size:1rem; font-family:var(--mono); margin-bottom:1rem;",
+        `Report generation failed: ${err.message}`),
+      retryBtn));
     S.generatingReport = false;
     return;
   }
@@ -1495,97 +1586,94 @@ function renderDashboard(data) {
   const content = document.getElementById("dashContent");
   content.classList.remove("hidden");
 
-  const stream = (data.streamRecommendation || "Science").trim();
+  const stream = (plain(data.streamRecommendation) || "Science").trim();
   const isScience = stream.toLowerCase().includes("science");
   const isArtsOrCommerce = !isScience;
 
   document.getElementById("dhStream").textContent = stream;
-  document.getElementById("dhCombo").textContent = data.subjectCombo || "—";
+  document.getElementById("dhCombo").textContent = plain(data.subjectCombo) || "—";
   document.getElementById("dhStudent").textContent = S.name + (S.city ? ` · ${S.city}` : "");
   document.getElementById("dhDate").textContent = new Date().toLocaleDateString("en-IN", { year: "numeric", month: "long", day: "numeric" });
 
   const tagsEl = document.getElementById("dhTags");
-  tagsEl.innerHTML = (data.strengthsIdentified || []).map(s => `<span class="dh-tag">${s}</span>`).join("");
+  const strengths = Array.isArray(data.strengthsIdentified) ? data.strengthsIdentified : [];
+  tagsEl.replaceChildren(...strengths.map(s => el("span", "dh-tag", plain(s))));
 
-  document.getElementById("dbInterest").textContent = data.interestProfile || "";
+  document.getElementById("dbInterest").textContent = plain(data.interestProfile);
 
   const grid = document.getElementById("aptScoreGrid");
-  grid.innerHTML = "";
+  grid.replaceChildren();
   const scores = [
     ["Numerical",  S.scores.numerical,  "🔢"],
     ["Logical",    S.scores.logical,    "🧩"],
     ["Verbal",     S.scores.verbal,     "📖"],
     ["Abstract",   S.scores.abstract,   "🔷"],
     ["Data Intel", S.scores.dataInt,    "📊"],
-  ];
+  ].map(([label, val, icon]) => [label, percent(val), icon]);
   const total = Math.round(scores.reduce((a, [, v]) => a + v, 0) / scores.length);
-  const overallEl = document.createElement("div");
-  overallEl.className = "trio-overall";
-  overallEl.innerHTML = `<span class="trio-overall-score">${total}%</span><span class="trio-overall-label">Overall · ${total >= 70 ? "Strong" : "Developing"}</span>`;
-  grid.appendChild(overallEl);
+  grid.appendChild(el("div", "trio-overall",
+    el("span", "trio-overall-score", `${total}%`),
+    el("span", "trio-overall-label", `Overall · ${total >= 70 ? "Strong" : "Developing"}`)));
   scores.forEach(([label, val, icon]) => {
-    const color = val >= 70 ? "var(--gold)" : val >= 50 ? "#f5a623" : "var(--red,#ef4444)";
-    const row = document.createElement("div");
-    row.className = "trio-apt-item";
-    row.innerHTML = `
-      <span class="trio-apt-name">${icon} ${label}</span>
-      <div class="trio-apt-track"><div class="trio-apt-fill" style="width:${val}%;background:${color}"></div></div>
-      <span class="trio-apt-pct">${val}%</span>`;
-    grid.appendChild(row);
+    const fill = el("div", "trio-apt-fill");
+    fill.style.width = `${val}%`;
+    fill.style.background = val >= 70 ? "var(--gold)" : val >= 50 ? "#f5a623" : "var(--red,#ef4444)";
+    grid.appendChild(el("div", "trio-apt-item",
+      el("span", "trio-apt-name", `${icon} ${label}`),
+      el("div", "trio-apt-track", fill),
+      el("span", "trio-apt-pct", `${val}%`)));
   });
 
   const cg = document.getElementById("careerGrid");
-  cg.innerHTML = "";
+  cg.replaceChildren();
   S.ranked.forEach((idx, r) => {
-    const p = S.pool[idx];
-    const item = document.createElement("div");
-    item.className = "cg-item";
+    const c = careerText(S.pool[idx]);
+    const item = el("div", "cg-item",
+      el("div", "cg-rank", `#${r + 1}`),
+      el("span", "cg-emoji", c.emoji),
+      el("div", "cg-name", c.title),
+      el("div", "cg-sub", c.desc));
     item.style.animationDelay = `${r * 0.07}s`;
-    item.innerHTML = `<div class="cg-rank">#${r + 1}</div><span class="cg-emoji">${p.e}</span><div class="cg-name">${p.t}</div><div class="cg-sub">${p.d}</div>`;
     cg.appendChild(item);
   });
 
   const gEl = document.getElementById("guidanceText");
-  let paras = (data.detailedGuidance || "").split(/\n\n+/).filter(p => p.trim()).map(p => `<p>${p.trim()}</p>`);
+  const paras = plain(data.detailedGuidance).split(/\n\n+/).filter(p => p.trim()).map(p => el("p", "", p.trim()));
 
   if (isArtsOrCommerce) {
-    const scienceNote = `<p class="guidance-note guidance-note--info">
-      One thing worth knowing before you fully commit: Science in Class 11 keeps every door open —
-      it gives you access to engineering, medicine, design, data science, <em>and</em> everything in
-      Commerce and Arts as well. The reverse is not true. If you later discover a passion for
-      technology or the sciences, switching from Arts or Commerce is very difficult.
-      This is not a reason to change your path if you are genuinely clear — but if there is
-      even a small pull toward STEM, Science is the safer, wider choice at this stage.
-    </p>`;
+    const scienceNote = el("p", "guidance-note guidance-note--info",
+      "One thing worth knowing before you fully commit: Science in Class 11 keeps every door open — " +
+      "it gives you access to engineering, medicine, design, data science, ", el("em", "", "and"), " everything in " +
+      "Commerce and Arts as well. The reverse is not true. If you later discover a passion for " +
+      "technology or the sciences, switching from Arts or Commerce is very difficult. " +
+      "This is not a reason to change your path if you are genuinely clear — but if there is " +
+      "even a small pull toward STEM, Science is the safer, wider choice at this stage.");
     paras.splice(1, 0, scienceNote);
   }
 
   if (isScience) {
-    const cmNote = `<div class="guidance-cm-block">
-      <div class="cm-label">YOUR NEXT STEP</div>
-      <p>
-        One thing that makes the Science path smoother than most students realise:
-        having the right support structure from Day 1 of Class 11 — not just for exams, but for
-        building the skills that top colleges and companies actually look for.
-        <strong>Curious Minds</strong> is built exactly for this.
-        It is not just another JEE/NEET coaching — it is a study-and-skills platform under one roof.
-        Alongside board and entrance exam preparation, they run structured programmes in AI,
-        communication, problem-solving, and real-world projects — the kind of things that
-        separate a good student from a prepared professional.
-      </p>
-      <p>
-        Right now they are offering a <strong>free one-month AI course</strong> for students
-        coming out of Class 10 — specifically designed to give you a head start before
-        Class 11 even begins. If you are serious about making the most of the Science stream,
-        this is the kind of foundation that pays off for years.
-      </p>
-      <div class="cm-tagline">Study + Skills · Under One Roof · Curious Minds Coaching</div>
-    </div>`;
+    const cmNote = el("div", "guidance-cm-block",
+      el("div", "cm-label", "YOUR NEXT STEP"),
+      el("p", "",
+        "One thing that makes the Science path smoother than most students realise: " +
+        "having the right support structure from Day 1 of Class 11 — not just for exams, but for " +
+        "building the skills that top colleges and companies actually look for. ",
+        el("strong", "", "Curious Minds"), " is built exactly for this. " +
+        "It is not just another JEE/NEET coaching — it is a study-and-skills platform under one roof. " +
+        "Alongside board and entrance exam preparation, they run structured programmes in AI, " +
+        "communication, problem-solving, and real-world projects — the kind of things that " +
+        "separate a good student from a prepared professional."),
+      el("p", "",
+        "Right now they are offering a ", el("strong", "", "free one-month AI course"), " for students " +
+        "coming out of Class 10 — specifically designed to give you a head start before " +
+        "Class 11 even begins. If you are serious about making the most of the Science stream, " +
+        "this is the kind of foundation that pays off for years."),
+      el("div", "cm-tagline", "Study + Skills · Under One Roof · Curious Minds Coaching"));
     const insertAt = Math.min(3, paras.length);
     paras.splice(insertAt, 0, cmNote);
   }
 
-  gEl.innerHTML = paras.join("");
+  gEl.replaceChildren(...paras);
 
   setTimeout(() => {
     renderStreamChart(data.streamScores);
@@ -2216,7 +2304,7 @@ document.addEventListener("DOMContentLoaded",()=>{
       window._recaptchaVerifier = null;
     }
     const rcContainer = document.getElementById("recaptcha-container");
-    if (rcContainer) rcContainer.innerHTML = "";
+    if (rcContainer) rcContainer.replaceChildren();
     fbConfirmationResult = null;
   });
   const otpThemeToggle = document.getElementById("themeToggleOTP");
@@ -2335,10 +2423,7 @@ document.addEventListener("DOMContentLoaded",()=>{
         addAIMsg(reply); addHistory('assistant', reply); S.qCount++;
       } catch(err) {
         setTyping(false);
-        const ef = document.getElementById('chatFeed');
-        const ed = document.createElement('div'); ed.className = 'msg msg-ai';
-        ed.innerHTML = '<div class="msg-bub" style="color:var(--red)">Error: ' + esc(err.message) + '</div>';
-        ef.appendChild(ed); scrollFeed();
+        document.getElementById('chatFeed').appendChild(chatErrorBubble(err.message)); scrollFeed();
         VOICE._ttsPlaying = false; VOICE._ttsQueue = [];
         if (!S.convDone) { setLock(false); setInputState(false); }
       }
@@ -2392,10 +2477,7 @@ document.addEventListener("DOMContentLoaded",()=>{
             addAIMsg(reply); addHistory('assistant', reply); S.qCount++;
           } catch(err) {
             if (typingEl) typingEl.classList.add('hidden');
-            const ef=document.getElementById('chatFeed');
-            const ed=document.createElement('div'); ed.className='msg msg-ai';
-            ed.innerHTML='<div class="msg-bub" style="color:var(--red)">Error: '+esc(err.message)+'</div>';
-            ef.appendChild(ed); scrollFeed();
+            document.getElementById('chatFeed').appendChild(chatErrorBubble(err.message)); scrollFeed();
             btn.disabled = false;
             VOICE._ttsPlaying = false; VOICE._ttsQueue = [];
             if (!S.convDone) setInputState(false);
@@ -2612,8 +2694,12 @@ function initSortDropdown() {
 }
 
 /* ═══ FOLDER HELPERS ═══════════════════════════════════════ */
+function streamOf(session) {
+  return plain(session.reportData?.streamRecommendation);
+}
+
 function getStreamFolder(session) {
-  const s = (session.reportData?.streamRecommendation || "").toLowerCase();
+  const s = streamOf(session).toLowerCase();
   if (s.includes("science")) return "Science";
   if (s.includes("commerce")) return "Commerce";
   if (s.includes("arts")) return "Arts";
@@ -2634,7 +2720,7 @@ function getDateFolder(session) {
 function renderFolders(sessions, folderFn, folderOrder) {
   const grid    = document.getElementById("admGrid");
   const emptyEl = document.getElementById("admEmpty");
-  grid.innerHTML = "";
+  grid.replaceChildren();
 
   if (sessions.length === 0) {
     emptyEl.classList.remove("hidden");
@@ -2667,24 +2753,17 @@ function renderFolders(sessions, folderFn, folderOrder) {
       "Today": "📅", "Yesterday": "🗓", "This Week": "📆", "This Month": "🗂" };
     const icon = folderIcons[folderName] || "📁";
 
-    folderEl.innerHTML = `
-      <div class="adm-folder-header" data-folder="${folderName}">
-        <div class="adm-folder-left">
-          <div class="adm-folder-icon-wrap">
-            <span class="adm-folder-icon">${icon}</span>
-          </div>
-          <div>
-            <div class="adm-folder-name">${folderName}</div>
-            <div class="adm-folder-count">${items.length} student${items.length !== 1 ? "s" : ""}</div>
-          </div>
-        </div>
-        <svg class="adm-folder-chevron open" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path d="M5 7l5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      </div>
-      <div class="adm-folder-body"></div>`;
-
-    const body = folderEl.querySelector(".adm-folder-body");
-    const chevron = folderEl.querySelector(".adm-folder-chevron");
-    const header = folderEl.querySelector(".adm-folder-header");
+    const chevron = chevronIcon();
+    const header = el("div", "adm-folder-header",
+      el("div", "adm-folder-left",
+        el("div", "adm-folder-icon-wrap", el("span", "adm-folder-icon", icon)),
+        el("div", "",
+          el("div", "adm-folder-name", folderName),
+          el("div", "adm-folder-count", `${items.length} student${items.length !== 1 ? "s" : ""}`))),
+      chevron);
+    header.dataset.folder = folderName;
+    const body = el("div", "adm-folder-body");
+    folderEl.append(header, body);
 
     // Render cards inside folder
     const innerGrid = document.createElement("div");
@@ -2710,87 +2789,91 @@ function renderFolders(sessions, folderFn, folderOrder) {
   });
 }
 
+function chevronIcon() {
+  const make = (tag, attributes) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    return node;
+  };
+  const svg = make("svg", { class: "adm-folder-chevron open", viewBox: "0 0 20 20", fill: "none", width: "16", height: "16" });
+  svg.append(make("path", { d: "M5 7l5 5 5-5", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" }));
+  return svg;
+}
+
 /* ═══ EXTRACT CARD BUILD TO REUSE ══════════════════════════ */
 function buildAdminCard(s, idx) {
-  const card = document.createElement("div");
-  card.className = "adm-card";
-  card.style.animationDelay = `${idx * 0.04}s`;
-
-  const stream    = s.reportData?.streamRecommendation || "";
+  const name      = plain(s.name) || "—";
+  const email     = plain(s.email);
+  const stream    = streamOf(s);
   const hasReport = !!stream;
-  const initials  = (s.name||"?").split(" ").map(w => w[0]).join("").toUpperCase().slice(0,2);
   const dateStr   = new Date(s.date).toLocaleDateString("en-IN", {day:"numeric", month:"short", year:"numeric"});
-  const total     = s.scores ? Math.round(Object.values(s.scores).reduce((a,b)=>a+b,0)/5) : 0;
 
-  const aptBars = s.scores ? [
+  const scores = s.scores ? [
     ["Numerical", s.scores.numerical],
     ["Logical",   s.scores.logical],
     ["Verbal",    s.scores.verbal],
     ["Abstract",  s.scores.abstract],
     ["Data Int.", s.scores.dataInt],
-  ].map(([label,val])=>`
-    <div class="adm-card-apt-row">
-      <span class="adm-card-apt-name">${label}</span>
-      <div class="adm-card-apt-track"><div class="adm-card-apt-fill" style="width:${val||0}%;background:${(val||0)>=70?"var(--gold)":(val||0)>=50?"#f59e0b":"var(--red,#ef4444)"}"></div></div>
-      <span class="adm-card-apt-pct">${val||0}%</span>
-    </div>`).join("") : '<div class="adm-card-apt-name" style="color:var(--txt3)">No aptitude data</div>';
+  ].map(([label, val]) => [label, percent(val)]) : [];
+  const total = Math.round(scores.reduce((sum, [, val]) => sum + val, 0) / 5);
 
-  card.innerHTML = `
-    <div class="adm-card-header">
-      <div class="adm-card-avatar">${initials}</div>
-      <div class="adm-card-name-wrap">
-        <div class="adm-card-name">${s.name}</div>
-        <div class="adm-card-city">${s.city || "—"}</div>
-      </div>
-      <div class="adm-card-stream-badge ${hasReport?"":"pending"}">${hasReport ? stream : "PENDING"}</div>
-    </div>
-    <div class="adm-card-body">
-      <div class="adm-card-info-row">
-        <div class="adm-card-info-item">
-          <span class="adm-card-info-label">Age</span>
-          <span class="adm-card-info-val">${s.age || "—"}</span>
-        </div>
-        <div class="adm-card-info-item">
-          <span class="adm-card-info-label">Phone</span>
-          <span class="adm-card-info-val">${s.phone || "—"}</span>
-        </div>
-        <div class="adm-card-info-item">
-          <span class="adm-card-info-label">Email</span>
-          <span class="adm-card-info-val" title="${s.email||''}">${s.email || "—"}</span>
-        </div>
-        <div class="adm-card-info-item">
-          <span class="adm-card-info-label">Overall Aptitude</span>
-          <span class="adm-card-info-val" style="color:var(--gold);font-family:var(--mono);font-weight:700">${total}%</span>
-        </div>
-      </div>
-      <div class="adm-card-apt">
-        <div class="adm-card-apt-label"><span>APTITUDE BREAKDOWN</span></div>
-        <div class="adm-card-apt-bars">${aptBars}</div>
-      </div>
-    </div>
-    <div class="adm-card-footer">
-      <span class="adm-card-date">${dateStr}</span>
-      <div style="display:flex;align-items:center;gap:.6rem;">
-        ${hasReport ? `<span class="adm-card-cta">View Full Report →</span>` : `<span class="adm-card-date" style="color:var(--txt3)">Report not generated</span>`}
-        <button class="adm-card-delete" data-docid="${s._docId || ""}">✕ Delete</button>
-      </div>
-    </div>`;
+  const aptBars = scores.map(([label, val]) => {
+    const fill = el("div", "adm-card-apt-fill");
+    fill.style.width = `${val}%`;
+    fill.style.background = val >= 70 ? "var(--gold)" : val >= 50 ? "#f59e0b" : "var(--red,#ef4444)";
+    return el("div", "adm-card-apt-row",
+      el("span", "adm-card-apt-name", label),
+      el("div", "adm-card-apt-track", fill),
+      el("span", "adm-card-apt-pct", `${val}%`));
+  });
+  if (!scores.length) aptBars.push(styledEl("div", "adm-card-apt-name", "color:var(--txt3)", "No aptitude data"));
 
-  const delBtn = card.querySelector(".adm-card-delete");
+  const infoItem = (label, value) => el("div", "adm-card-info-item", el("span", "adm-card-info-label", label), value);
+  const emailEl = el("span", "adm-card-info-val", email || "—");
+  emailEl.title = email;
+  const delBtn = el("button", "adm-card-delete", "✕ Delete");
+  delBtn.dataset.docid = s._docId || "";
+
+  const card = el("div", "adm-card",
+    el("div", "adm-card-header",
+      el("div", "adm-card-avatar", initialsOf(s.name)),
+      el("div", "adm-card-name-wrap",
+        el("div", "adm-card-name", name),
+        el("div", "adm-card-city", plain(s.city) || "—")),
+      el("div", hasReport ? "adm-card-stream-badge" : "adm-card-stream-badge pending", stream || "PENDING")),
+    el("div", "adm-card-body",
+      el("div", "adm-card-info-row",
+        infoItem("Age", el("span", "adm-card-info-val", plain(s.age) || "—")),
+        infoItem("Phone", el("span", "adm-card-info-val", plain(s.phone) || "—")),
+        infoItem("Email", emailEl),
+        infoItem("Overall Aptitude", styledEl("span", "adm-card-info-val",
+          "color:var(--gold);font-family:var(--mono);font-weight:700", `${total}%`))),
+      el("div", "adm-card-apt",
+        el("div", "adm-card-apt-label", el("span", "", "APTITUDE BREAKDOWN")),
+        el("div", "adm-card-apt-bars", ...aptBars))),
+    el("div", "adm-card-footer",
+      el("span", "adm-card-date", dateStr),
+      styledEl("div", "", "display:flex;align-items:center;gap:.6rem;",
+        hasReport
+          ? el("span", "adm-card-cta", "View Full Report →")
+          : styledEl("span", "adm-card-date", "color:var(--txt3)", "Report not generated"),
+        delBtn)));
+  card.style.animationDelay = `${idx * 0.04}s`;
+
   if (delBtn) {
     delBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
       const docId = e.currentTarget.dataset.docid;
       if (!docId) { alert("Cannot delete: document ID missing."); return; }
-      if (!confirm(`Permanently delete ${s.name || "this student"}'s session? This cannot be undone.`)) return;
+      if (!confirm(`Permanently delete ${plain(s.name) || "this student"}'s session? This cannot be undone.`)) return;
       e.currentTarget.disabled = true;
       e.currentTarget.textContent = "Deleting…";
       try {
         await fbDb.collection("completedSessions").doc(docId).delete();
         _adminSessions = _adminSessions.filter(x => x._docId !== docId);
         document.getElementById("admTotalCount").textContent    = _adminSessions.length;
-        document.getElementById("admCompleteCount").textContent = _adminSessions.filter(x => x.reportData?.streamRecommendation).length;
-        document.getElementById("admSciCount").textContent      = _adminSessions.filter(x => (x.reportData?.streamRecommendation||"").toLowerCase().includes("science")).length;
+        document.getElementById("admCompleteCount").textContent = _adminSessions.filter(streamOf).length;
+        document.getElementById("admSciCount").textContent      = _adminSessions.filter(x => streamOf(x).toLowerCase().includes("science")).length;
         renderAdminGrid(getCurrentFilter(), getCurrentSearch());
       } catch(err) {
         console.error("Delete session error:", err);
@@ -2806,6 +2889,23 @@ function buildAdminCard(s, idx) {
   return card;
 }
 
+// Firestore timestamp to Date. Missing or malformed values count as "now".
+function dateOf(timestamp) {
+  return typeof timestamp?.toDate === "function" ? timestamp.toDate() : new Date();
+}
+
+function requestDetails(req, className) {
+  return el("div", className,
+    el("span", "adm-req-detail", `📱 +91${plain(req.phone) || "—"}`), " ",
+    el("span", "adm-req-detail", `✉️ ${plain(req.email) || "—"}`));
+}
+
+function requestInfo(req) {
+  return el("div", "adm-req-info",
+    el("div", "adm-req-name", plain(req.name) || "—"),
+    el("div", "adm-req-meta", `${plain(req.city) || "—"} · Age ${plain(req.age) || "—"}`));
+}
+
 function listenPendingRequests() {
   if (fbPendingUnsubscribe) { fbPendingUnsubscribe(); fbPendingUnsubscribe = null; }
 
@@ -2813,7 +2913,7 @@ function listenPendingRequests() {
     .where("status", "==", "pending")
     .orderBy("createdAt", "desc")
     .onSnapshot((snapshot) => {
-      renderPendingCards(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+      renderPendingCards(snapshot.docs.map(d => ({ ...d.data(), id: d.id })));
     }, (err) => {
       console.error("Pending requests listener error:", err);
     });
@@ -2827,7 +2927,7 @@ function listenSessionHistory() {
     .where("status", "==", "approved")
     .orderBy("createdAt", "desc")
     .onSnapshot(snap => {
-      _approvedDocs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      _approvedDocs = snap.docs.map(d => ({ ...d.data(), id: d.id }));
       updateHistoryCounts();
       renderHistoryCards();
     }, err => { console.error("Approved listener error:", err); });
@@ -2836,7 +2936,7 @@ function listenSessionHistory() {
     .where("status", "==", "rejected")
     .orderBy("createdAt", "desc")
     .onSnapshot(snap => {
-      _rejectedDocs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      _rejectedDocs = snap.docs.map(d => ({ ...d.data(), id: d.id }));
       updateHistoryCounts();
       renderHistoryCards();
     }, err => { console.error("Rejected listener error:", err); });
@@ -2869,43 +2969,32 @@ function renderHistoryCards() {
   if (emptyEl) { emptyEl.style.display = "none"; }
 
   docs.forEach((req, idx) => {
-    const card = document.createElement("div");
-    card.className = "adm-history-card";
-    card.style.animationDelay = `${idx * 0.04}s`;
-
-    const createdAt = req.createdAt?.toDate ? req.createdAt.toDate() : new Date();
+    const createdAt = dateOf(req.createdAt);
     const minutesAgo = Math.floor((Date.now() - createdAt.getTime()) / 60000);
     const timeAgo = minutesAgo < 1 ? "just now"
       : minutesAgo < 60 ? `${minutesAgo} minute${minutesAgo!==1?"s":""} ago`
       : minutesAgo < 1440 ? `${Math.floor(minutesAgo/60)} hour${Math.floor(minutesAgo/60)!==1?"s":""} ago`
       : `${Math.floor(minutesAgo/1440)} day${Math.floor(minutesAgo/1440)!==1?"s":""} ago`;
 
-    const initials = (req.name||"?").split(" ").map(w=>w[0]).join("").toUpperCase().slice(0,2);
     const statusClass = req.status === "approved" ? "adm-history-status--approved" : "adm-history-status--rejected";
     const statusLabel = req.status === "approved" ? "APPROVED" : "REJECTED";
 
-    card.innerHTML = `
-      <div class="adm-history-card-header">
-        <div class="adm-req-avatar">${initials}</div>
-        <div class="adm-req-info">
-          <div class="adm-req-name">${req.name || "—"}</div>
-          <div class="adm-req-meta">${req.city || "—"} · Age ${req.age || "—"}</div>
-        </div>
-        <span class="adm-history-status ${statusClass}">${statusLabel}</span>
-      </div>
-      <div class="adm-history-details">
-        <span class="adm-req-detail">📱 +91${req.phone || "—"}</span>
-        <span class="adm-req-detail">✉️ ${req.email || "—"}</span>
-      </div>
-      <div class="adm-req-time" style="margin-top:.4rem;">${timeAgo}</div>
-      <div class="adm-req-actions" style="margin-top:.7rem;">
-        <button class="adm-history-delete" data-uid="${req.id}">✕ Delete</button>
-      </div>`;
+    const delBtn = el("button", "adm-history-delete", "✕ Delete");
+    delBtn.dataset.uid = req.id;
+    const card = el("div", "adm-history-card",
+      el("div", "adm-history-card-header",
+        el("div", "adm-req-avatar", initialsOf(req.name)),
+        requestInfo(req),
+        el("span", `adm-history-status ${statusClass}`, statusLabel)),
+      requestDetails(req, "adm-history-details"),
+      styledEl("div", "adm-req-time", "margin-top:.4rem;", timeAgo),
+      styledEl("div", "adm-req-actions", "margin-top:.7rem;", delBtn));
+    card.style.animationDelay = `${idx * 0.04}s`;
 
-    card.querySelector(".adm-history-delete").addEventListener("click", async (e) => {
+    delBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
       const uid = e.currentTarget.dataset.uid;
-      if (!confirm(`Delete this record for ${req.name || "this student"}? This cannot be undone.`)) return;
+      if (!confirm(`Delete this record for ${plain(req.name) || "this student"}? This cannot be undone.`)) return;
       e.currentTarget.disabled = true;
       e.currentTarget.textContent = "Deleting…";
       try {
@@ -2938,35 +3027,26 @@ function renderPendingCards(requests) {
   emptyEl.style.display = "none";
 
   requests.forEach((req, idx) => {
-    const card = document.createElement("div");
-    card.className = "adm-req-card";
-    card.style.animationDelay = `${idx * 0.05}s`;
-
-    const createdAt = req.createdAt?.toDate ? req.createdAt.toDate() : new Date();
+    const createdAt = dateOf(req.createdAt);
     const minutesAgo = Math.floor((Date.now() - createdAt.getTime()) / 60000);
     const timeAgo = minutesAgo < 1 ? "just now"
       : minutesAgo < 60 ? `${minutesAgo} minute${minutesAgo!==1?"s":""} ago`
       : `${Math.floor(minutesAgo/60)} hour${Math.floor(minutesAgo/60)!==1?"s":""} ago`;
 
-    card.innerHTML = `
-      <div class="adm-req-header">
-        <div class="adm-req-avatar">${(req.name||"?").split(" ").map(w=>w[0]).join("").toUpperCase().slice(0,2)}</div>
-        <div class="adm-req-info">
-          <div class="adm-req-name">${req.name || "—"}</div>
-          <div class="adm-req-meta">${req.city || "—"} · Age ${req.age || "—"}</div>
-        </div>
-        <div class="adm-req-time">${timeAgo}</div>
-      </div>
-      <div class="adm-req-details">
-        <span class="adm-req-detail">📱 +91${req.phone || "—"}</span>
-        <span class="adm-req-detail">✉️ ${req.email || "—"}</span>
-      </div>
-      <div class="adm-req-actions">
-        <button class="adm-req-approve" data-uid="${req.id}">✓ Approve</button>
-        <button class="adm-req-reject"  data-uid="${req.id}">✕ Reject</button>
-      </div>`;
+    const approveBtn = el("button", "adm-req-approve", "✓ Approve");
+    const rejectBtn  = el("button", "adm-req-reject", "✕ Reject");
+    approveBtn.dataset.uid = req.id;
+    rejectBtn.dataset.uid  = req.id;
+    const card = el("div", "adm-req-card",
+      el("div", "adm-req-header",
+        el("div", "adm-req-avatar", initialsOf(req.name)),
+        requestInfo(req),
+        el("div", "adm-req-time", timeAgo)),
+      requestDetails(req, "adm-req-details"),
+      el("div", "adm-req-actions", approveBtn, " ", rejectBtn));
+    card.style.animationDelay = `${idx * 0.05}s`;
 
-    card.querySelector(".adm-req-approve").addEventListener("click", async (e) => {
+    approveBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
       const uid = e.currentTarget.dataset.uid;
       e.currentTarget.disabled = true;
@@ -2980,7 +3060,7 @@ function renderPendingCards(requests) {
       }
     });
 
-    card.querySelector(".adm-req-reject").addEventListener("click", async (e) => {
+    rejectBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
       const uid = e.currentTarget.dataset.uid;
       e.currentTarget.disabled = true;
@@ -3009,7 +3089,9 @@ function listenCompletedSessions() {
 
   const grid    = document.getElementById("admGrid");
   const emptyEl = document.getElementById("admEmpty");
-  if (grid) grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--txt3);font-family:var(--mono);font-size:.8rem;">Loading sessions…</div>`;
+  const showMessage = (color, message) => grid?.replaceChildren(styledEl("div", "",
+    `grid-column:1/-1;text-align:center;padding:40px;color:${color};font-family:var(--mono);font-size:.8rem;`, message));
+  showMessage("var(--txt3)", "Loading sessions…");
   if (emptyEl) emptyEl.classList.add("hidden");
 
   fbCompletedUnsubscribe = fbDb.collection("completedSessions")
@@ -3020,19 +3102,19 @@ function listenCompletedSessions() {
         return {
           ...data,
           _docId: d.id,
-          date: data.completedAt?.toDate ? data.completedAt.toDate().toISOString() : new Date().toISOString(),
+          date: dateOf(data.completedAt).toISOString(),
         };
       });
 
       document.getElementById("admTotalCount").textContent    = _adminSessions.length;
-      document.getElementById("admCompleteCount").textContent = _adminSessions.filter(s => s.reportData?.streamRecommendation).length;
-      document.getElementById("admSciCount").textContent      = _adminSessions.filter(s => (s.reportData?.streamRecommendation||"").toLowerCase().includes("science")).length;
+      document.getElementById("admCompleteCount").textContent = _adminSessions.filter(streamOf).length;
+      document.getElementById("admSciCount").textContent      = _adminSessions.filter(s => streamOf(s).toLowerCase().includes("science")).length;
 
       renderAdminGrid(getCurrentFilter(), getCurrentSearch());
 
     }, (err) => {
       console.error("Completed sessions listener error:", err);
-      if (grid) grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--red);font-family:var(--mono);font-size:.8rem;">Failed to load sessions. Check Firestore rules and connection.</div>`;
+      showMessage("var(--red)", "Failed to load sessions. Check Firestore rules and connection.");
     });
 }
 
@@ -3043,13 +3125,13 @@ function renderAdminGrid(filter, search) {
   const sort     = getCurrentSort();
 
   let filtered = sessions.filter(s => {
-    const stream = (s.reportData?.streamRecommendation || "").toLowerCase();
-    if (filter === "complete" && !s.reportData?.streamRecommendation) return false;
+    const stream = streamOf(s).toLowerCase();
+    if (filter === "complete" && !stream) return false;
     if (filter === "science"  && !stream.includes("science"))  return false;
     if (filter === "commerce" && !stream.includes("commerce")) return false;
     if (filter === "arts"     && !stream.includes("arts"))     return false;
     if (search) {
-      const hay = `${s.name} ${s.city} ${s.email} ${s.phone}`.toLowerCase();
+      const hay = [s.name, s.city, s.email, s.phone].map(plain).join(" ").toLowerCase();
       if (!hay.includes(search)) return false;
     }
     return true;
@@ -3066,7 +3148,7 @@ function renderAdminGrid(filter, search) {
   }
 
   // ── DEFAULT FLAT GRID ──
-  grid.innerHTML = "";
+  grid.replaceChildren();
   if (filtered.length === 0) {
     emptyEl.classList.remove("hidden");
     return;
@@ -3079,15 +3161,26 @@ function renderAdminGrid(filter, search) {
 }
 
 function openStudentReport(session) {
-  S.name       = session.name;
-  S.age        = session.age;
-  S.phone      = session.phone;
-  S.email      = session.email;
-  S.city       = session.city;
-  S.scores     = { ...session.scores };
-  S.ranked     = [...session.ranked];
-  S.pool       = JSON.parse(JSON.stringify(session.pool || []));
-  S.reportData = JSON.parse(JSON.stringify(session.reportData || {}));
+  // Stored records can hold anything, so make every value the type the report expects.
+  const report = JSON.parse(JSON.stringify(session.reportData || {}));
+  const scores = session.scores || {};
+  S.name       = plain(session.name);
+  S.age        = plain(session.age);
+  S.phone      = plain(session.phone);
+  S.email      = plain(session.email);
+  S.city       = plain(session.city);
+  S.scores     = Object.fromEntries(Object.keys(CAT_LABEL).map(k => [k, percent(scores[k])]));
+  S.pool       = (Array.isArray(session.pool) ? session.pool : [])
+    .map(p => ({ e: plain(p?.e), t: plain(p?.t), d: plain(p?.d), s: plain(p?.s) }));
+  S.ranked     = (Array.isArray(session.ranked) ? session.ranked : []).filter(i => Number.isInteger(i) && S.pool[i]);
+  S.reportData = {
+    ...report,
+    streamRecommendation: plain(report.streamRecommendation),
+    subjectCombo:         plain(report.subjectCombo),
+    interestProfile:      plain(report.interestProfile),
+    detailedGuidance:     plain(report.detailedGuidance),
+    strengthsIdentified:  (Array.isArray(report.strengthsIdentified) ? report.strengthsIdentified : []).map(plain),
+  };
 
   document.getElementById("adminDashboard").classList.add("hidden");
   const dash = document.getElementById("dashboard");

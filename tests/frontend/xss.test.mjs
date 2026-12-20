@@ -1,0 +1,77 @@
+// Runs the real page in an installed Chrome, offline, with Firebase, charts and PDF stubbed.
+// Set CHROME_PATH if Chrome is not in a usual place. Without Chrome this test is SKIPPED.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const CHROME = [
+  process.env.CHROME_PATH,
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+].find((path) => path && existsSync(path));
+
+const SCRIPT = process.env.SCRIPT_UNDER_TEST ?? new URL("../../public/script.js", import.meta.url);
+const file = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+function page() {
+  return file("../../public/index.html")
+    .replace(/<script src="https:[^>]*><\/script>/g, "")
+    .replace(/<link[^>]+https:[^>]*>/g, "")
+    .replace('<script src="script.js"></script>',
+      '<script src="stubs.js"></script><script src="script.js"></script><script src="driver.js"></script>');
+}
+
+test("hostile values are shown as text on every screen and never run", {
+  skip: CHROME ? false : "Chrome not found. Set CHROME_PATH to run the browser checks",
+  timeout: 90_000,
+}, async () => {
+  const files = {
+    "/": ["text/html", page()],
+    "/stubs.js": ["text/javascript", file("./stubs.js")],
+    "/driver.js": ["text/javascript", file("./driver.js")],
+    "/script.js": ["text/javascript", readFileSync(SCRIPT, "utf8")],
+    "/style.css": ["text/css", file("../../public/style.css")],
+  };
+  let finish;
+  const finished = new Promise((resolve) => { finish = resolve; });
+  const server = createServer((req, res) => {
+    if (req.url === "/result") {
+      let body = "";
+      req.on("data", (d) => { body += d; }).on("end", () => { res.end(); finish(JSON.parse(body)); });
+      return;
+    }
+    const [type, content] = files[req.url] ?? [];
+    res.writeHead(content === undefined ? 404 : 200, { "Content-Type": `${type ?? "text/plain"}; charset=utf-8` });
+    res.end(content);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+  const profile = mkdtempSync(join(tmpdir(), "curious-xss-"));
+  const chrome = spawn(CHROME, [
+    "--headless=new", "--disable-gpu", "--no-first-run", `--user-data-dir=${profile}`,
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", // no outside network
+    `http://127.0.0.1:${server.address().port}/`,
+  ], { stdio: "ignore" });
+  const exited = new Promise((resolve) => chrome.on("exit", resolve));
+  const timer = setTimeout(() => finish({ results: [], failures: ["The page did not report a result"], xss: null }), 60_000);
+
+  try {
+    const { results, failures, xss } = await finished;
+    assert.deepEqual(failures, []);
+    assert.equal(xss, null);
+    assert.ok(results.length >= 30, `only ${results.length} checks ran`);
+  } finally {
+    clearTimeout(timer);
+    chrome.kill();
+    await exited;
+    server.close();
+    server.closeAllConnections();
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
