@@ -30,6 +30,14 @@ The discovery conversation and the reasoning activity work fully offline. No pag
 
 The page still loads the Firebase SDK and other assets from the internet.
 
+### Gemini
+
+The old public route, `api/gemini.js`, has been deleted. It let anyone on the internet spend the project's Gemini credit. Nothing in the app calls Gemini now.
+
+A future live Gemini conversation must use a **new** server endpoint that checks the student's sign-in, limits how often it can be called, builds the prompt itself, and accepts only the fields in `public/engine/conversation.mjs`. Never bring back the deleted route, and never call Gemini or put a Gemini key in browser code. A test checks for both.
+
+The `GEMINI_KEY`, `GEMINI_KEY_CAREERS` and `GEMINI_KEY_REPORT` settings in Vercel are no longer used. Removing them is a separate decision for the project owner.
+
 ### Voice is not ready for students
 
 Typed chat is the default. Voice is optional and never starts by itself. When a student records an answer, the text appears in the message box, and nothing is sent until they check it and press send. The text is never sent to Gemini.

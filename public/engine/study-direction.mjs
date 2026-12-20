@@ -154,4 +154,3 @@ function mixDescription({ values }, areas) {
   const areasLine = hint.length ? ` Areas such as ${hint.join(" or ")} are a good place to start.` : "";
   return `${lead}${areasLine} Explore these directions before making a final stream choice.`;
 }
-

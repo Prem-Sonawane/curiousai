@@ -43,6 +43,39 @@ test("the old report, its adverts and its Science default are gone", () => {
   assert.deepEqual([...read("script.js").matchAll(/(\w+)\.(set|add|update)\(\{/g)].map((m) => `${m[1]}.${m[2]}`).filter((x) => !x.startsWith("classList")), ["ref.set"]);
 });
 
+// Guards against restoring the old public endpoint or exposing Gemini in the browser.
+// A future server-only, signed-in Gemini endpoint is allowed and is not checked here.
+test("the old public Gemini route stays deleted", () => {
+  const api = readdirSync(new URL("../../api/", import.meta.url));
+  assert.deepEqual(api.filter((name) => /^gemini(\.|$)/i.test(name)), [], "api/gemini.js (the old public route) must not come back");
+});
+
+test("browser code never calls or exposes Gemini", () => {
+  const files = (dir) => readdirSync(new URL(`../../${dir}`, import.meta.url), { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? files(`${dir}${e.name}/`) : [`${dir}${e.name}`]);
+  const browser = files("public/").filter((f) => /\.(m?js|html)$/.test(f));
+  assert.ok(browser.includes("public/script.js") && browser.some((f) => f.startsWith("public/engine/")));
+  const banned = {
+    "the old /api/gemini route": /\/api\/gemini/i,
+    "a direct Google Gemini address": /generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com|ai\.google\.dev/i,
+    // Key values cannot be told apart from Firebase's public web key, so key names are checked.
+    "a Gemini key": /GEMINI_[A-Z_]*KEY|GOOGLE_API_KEY|GEMINI_API/i,
+    "a Gemini model name": /gemini-\d/i,
+    "a call to a gemini() function": /\bgemini\s*\(/i,
+  };
+  for (const path of browser) {
+    const code = readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+    for (const [what, pattern] of Object.entries(banned)) assert.doesNotMatch(code, pattern, `${path} contains ${what}`);
+  }
+});
+
+test("vercel.json does not route to the deleted Gemini endpoint", () => {
+  const config = JSON.parse(readFileSync(new URL("../../vercel.json", import.meta.url), "utf8"));
+  const routes = ["rewrites", "redirects", "routes", "headers"].flatMap((key) => config[key] ?? []);
+  for (const route of routes) assert.doesNotMatch(JSON.stringify(route), /gemini/i, JSON.stringify(route));
+  assert.doesNotMatch(JSON.stringify(config.functions ?? {}), /gemini/i);
+});
+
 test("index.html has no inline event handlers or javascript: links", () => {
   const html = read("index.html").replace(/<!--[\s\S]*?-->/g, "");
   assert.doesNotMatch(html, /<[^>]+\son[a-z]+\s*=/i);

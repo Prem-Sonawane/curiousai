@@ -109,7 +109,7 @@ It needs a Firebase service account stored as a secret in Vercel, never in the r
 
 The old `saveSessionToAdmin()` has been removed, so the app needs a new call to this endpoint. Ask for the student's and parent's consent before storing anything. Keep `allow create, update: if false` in the rules.
 
-**These rules do not protect the API.** `/api/gemini`, `/api/stt` and `/api/tts` still accept requests from anyone, and an unapproved person could call them directly. That is a separate fix (F-02).
+**These rules do not protect the API.** `/api/stt` and `/api/tts` still accept requests from anyone, and an unapproved person could call them directly. That is a separate fix (F-02). The old public `/api/gemini` route has been deleted.
 
 ## 7. Running the rules tests
 
