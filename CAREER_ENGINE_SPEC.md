@@ -369,6 +369,17 @@ The safety check must not rely on Gemini alone. A reviewed keyword list in Engli
 | Q10 | `Q10-WIDE`: opens the sport headline | |
 | Result | **12 questions** | **Still exploring**, with no stream named. Five varied cards and small things to try. Presented as a normal result |
 
+### 3.9 As built in Phase B
+
+The code in `public/engine/questions.mjs` is the source of truth for wording. It differs from sections 3.2 to 3.5 in these ways:
+
+- Every question also accepts taps, so Q01, Q05 and Q09 have options as well as typed answers. Broad Q01 options give +0.3 per interest. Q02 allows two activities to skip.
+- Q06 asks how the student would rescue a quiet stall, to cover problem-solving.
+- Q09 covers areas of work the student is curious about and how clear their plans are. Q11 covers areas and conditions to avoid. It **no longer asks about cost, earning soon, family or support needs**, so route advice cannot use those yet.
+- Only exact words from a fixed list are read from typed answers. Gemini extraction (7.3) is still to come.
+- The adapter in 7.4 receives only engine labels, never typed words. The code picks the follow-up, so Gemini never chooses between questions.
+- There is no "finish for now" button, and progress is lost if the page is reloaded (F-08).
+
 ---
 
 ## 4. Aptitude assessment

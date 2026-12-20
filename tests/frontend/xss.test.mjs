@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,6 +38,9 @@ test("page behaviour in Chrome: hostile values stay text, admin access is guarde
     "/script.js": ["text/javascript", readFileSync(SCRIPT, "utf8")],
     "/style.css": ["text/css", file("../../public/style.css")],
   };
+  for (const name of readdirSync(new URL("../../public/engine/", import.meta.url))) {
+    files[`/engine/${name}`] = ["text/javascript", file(`../../public/engine/${name}`)];
+  }
   let finish;
   const finished = new Promise((resolve) => { finish = resolve; });
   const server = createServer((req, res) => {
@@ -59,13 +62,13 @@ test("page behaviour in Chrome: hostile values stay text, admin access is guarde
     `http://127.0.0.1:${server.address().port}/`,
   ], { stdio: "ignore" });
   const exited = new Promise((resolve) => chrome.on("exit", resolve));
-  const timer = setTimeout(() => finish({ results: [], failures: ["The page did not report a result"], xss: null }), 60_000);
+  const timer = setTimeout(() => finish({ results: [], failures: ["The page did not report a result"], xss: null }), 35_000);
 
   try {
     const { results, failures, xss } = await finished;
     assert.deepEqual(failures, []);
     assert.equal(xss, null);
-    assert.ok(results.length >= 38, `only ${results.length} checks ran`);
+    assert.ok(results.length >= 42, `only ${results.length} checks ran`);
   } finally {
     clearTimeout(timer);
     chrome.kill();

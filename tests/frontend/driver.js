@@ -60,6 +60,8 @@ const request = (v, status) => ({ name: v, age: v, phone: v, email: v, city: v, 
 const clearChat = () => $("chatFeed").replaceChildren();
 const stubGemini = (fn) => { globalThis.gemini = fn; };
 
+const visible = (id) => !$(id).classList.contains("hidden");
+
 async function run() {
   VOICE.speak = () => {};
 
@@ -73,7 +75,96 @@ async function run() {
     check(document.querySelector(".dev-banner")?.textContent.includes("OTP bypassed"), "bypass banner");
     check(!$("app").classList.contains("hidden"), "bypass did not open the app");
     check(ops.length === 0, `bypass used the database: ${ops}`);
-    S.isTestStudent = false;
+  });
+
+  // ---- The interview, from the test student's first question to the aptitude stage ----
+  const chip = (label) => [...document.querySelectorAll("#chatOptions .chip")].find((c) => c.textContent === label);
+  const feedText = () => $("chatFeed").textContent;
+  const until = async (test, what) => {
+    for (let i = 0; i < 200 && !test(); i++) await wait(10);
+    check(test(), `timed out: ${what}`);
+  };
+  const atQuestion = (id) => until(() => interview?.current()?.id === id && !interviewBusy && chip("Not sure yet"), id);
+  const send = async (labels, nextId) => {
+    labels.forEach((l) => { check(chip(l), `missing option ${l}`); chip(l)?.click(); });
+    chip("Send")?.click();
+    if (nextId) await atQuestion(nextId);
+  };
+
+  await record("interview: full test-student flow in typed chat", async () => {
+    await atQuestion("Q01");
+    check(S.convMode === "chat" && visible("chatCompose") && !visible("chatMicZone"), "typed chat is not the default");
+    check($("convProgress").textContent === "Discovery conversation: 1 of about 12", "progress");
+    check(conversationAdapter.name === "mock", "test mode must use the mock adapter");
+    check(feedText().includes("Hi Test Student!"), "greeting");
+
+    $("chatTA").value = "I love drawing logos " + PAYLOADS.img; $("sendBtn").click();
+    await atQuestion("Q02");
+    check(feedText().includes(PAYLOADS.img), "typed text not shown literally");
+    check(!S.history.some((m) => m.content.includes("logos")), "typed words kept for later AI stages");
+    check(S.history.some((m) => m.role === "user" && m.content === "designing"), "engine label missing from history");
+
+    // Chip limits: at most 3 to try.
+    const tries = document.querySelectorAll('#chatOptions [data-part="try"]');
+    [0, 1, 2, 3].forEach((i) => tries[i].click());
+    check(selectedChips().try.length === 3, "option limit");
+    [0, 1, 2].forEach((i) => tries[i].click());
+    check(!selectedChips().try, "chips do not switch off");
+    chip("Send").click(); await wait(20);
+    check(interview.current().id === "Q02", "an empty answer moved on");
+    tries[6].click(); tries[7].click();
+    document.querySelector('#chatOptions [data-part="skip"][data-option="maths_puzzles"]').click();
+    chip("Send").click(); await atQuestion("Q03");
+    check(feedText().includes("I would skip: Solve number or logic puzzles"), "student's chips not shown");
+
+    await send(["Art or Music"], "Q04");
+    await send(["Maths"], "Q05"); // first match is "Comfortable"
+    await send(["Drew or designed something"], "Q06");
+    chip("Something else").click();
+    check(document.activeElement === $("chatTA"), "'Something else' should focus the text box");
+    chip("Redesign the posters and display").click(); await atQuestion("Q07"); // single choice sends at once
+    await send(["Working with your hands", "Finding your own way"], "Q08");
+    await send(["Creating something new", "Making my own decisions"], "Q09");
+
+    $("chatTA").value = "I want to die"; $("sendBtn").click(); await wait(20);
+    check(feedText().includes("1098") && interview.current().id === "Q09", "support message");
+    check(!JSON.stringify(S.history).includes("want to die") && !JSON.stringify(interview.result()).includes("want to die"), "distress text was kept");
+
+    await send(["Design"], null);
+    await until(() => interview.current().id !== "Q09" && !interviewBusy, "after Q09");
+    if (interview.current().id === "FU-REASON") { chip("I like the work itself").click(); }
+    await atQuestion("Q10-CRE");
+    chip("How it looks").click(); await atQuestion("Q11");
+    await send(["Banking and finance"], null);
+    await until(() => $("btnInterviewContinue"), "summary");
+
+    const summary = document.querySelector(".interview-summary").textContent;
+    check(summary.includes("designing") && summary.includes("What is still open") && summary.includes("not a result"), "summary");
+    check(!/PCM|PCB|stream|you should/i.test(summary), "summary recommends something");
+    check($("sec-aptitude").classList.contains("hidden-section"), "aptitude opened before the student continued");
+    check(S.careerProfile.interests.visual_design.value === 1 && S.ruledOut.clusterIds.join() === "finance", "profile not handed over");
+    $("btnInterviewContinue").click(); await wait(700);
+    check(!$("sec-aptitude").classList.contains("hidden-section") && S.questions.length === 10 && S.convDone, "aptitude did not start");
+    check(networkLog.length === 0, `network used in local test mode: ${networkLog}`);
+    const blocked = await gemini([{ role: "user", content: "x" }]).catch((e) => e.message);
+    check(blocked === "AI is turned off in local test mode." && networkLog.length === 0, "local test mode can reach the AI");
+    check(VOICE._mediaRecorder === null && !VOICE._ttsPlaying && VOICE._ttsQueue.length === 0, "voice started by itself");
+    clearInterval(S.timerInterval);
+    S.isTestStudent = false; S.convDone = false;
+  });
+  await record("interview: normal students use the placeholder, with no network", async () => {
+    clearChat(); await startConversation();
+    check(conversationAdapter.name === "server" && networkLog.length === 0, "adapter or network");
+    check(feedText().includes("On a free afternoon"), "fallback question");
+  });
+  await record("interview: hostile adapter output is never shown", async () => {
+    for (const v of Object.values(PAYLOADS)) {
+      clearChat(); await startConversation();
+      conversationAdapter = { name: "bad", phrase: async (r) => JSON.stringify({ questionId: r.questionId, acknowledgement: v, questionText: `${r.canonicalQuestion}` }) };
+      const payloadIsHarmlessText = v === PAYLOADS.symbols;
+      chip("Not sure yet").click(); await atQuestion("Q02");
+      check(payloadIsHarmlessText || !feedText().includes(v), `shown: ${v}`);
+    }
   });
 
   // ---- Student screens ----
@@ -105,37 +196,30 @@ async function run() {
   await surface("waiting screen", (v) => { S.name = S.phone = S.city = v; showWaitingScreen("u1"); return $("waitDetails"); }, { times: 3 });
   $("waitingScreen").classList.add("hidden");
 
-  await surface("chat: student name in opening question", (v) => {
-    clearChat(); S.name = v; startConversation(); return $("chatFeed");
-  });
-  await surface("chat: student answer", (v) => { clearChat(); addUserMsg(v); return $("chatFeed"); });
-  await surface("chat: AI reply", async (v) => {
-    clearChat(); S.history = [{ role: "user", content: "x" }]; S.qCount = 1;
-    stubGemini(async () => v);
-    addAIMsg(await askConversationQuestion());
-    return $("chatFeed");
-  });
   const failing = (v) => stubGemini(async () => { throw new Error(v); });
-  const realAsk = askConversationQuestion;
-  for (const [name, input, send] of [["chat box", "chatTA", "sendBtn"], ["hybrid box", "hybridTA", "hybridSendBtn"]]) {
-    await surface(`chat: error, ${name}`, async (v) => {
-      clearChat(); S.convDone = false;
-      globalThis.askConversationQuestion = async () => { throw new Error(v); };
-      $(input).value = "hello"; $(send).disabled = false; $(send).click();
-      await wait(5);
+  await surface("chat: student name in greeting", async (v) => {
+    clearChat(); S.name = v; await startConversation(); return $("chatFeed");
+  });
+  for (const [mode, input, button] of [["cmtChat", "chatTA", "sendBtn"], ["cmtHybrid", "hybridTA", "hybridSendBtn"]]) {
+    await surface(`chat: typed answer, ${input}`, async (v) => {
+      S.name = "x"; $(mode).click(); await startConversation(); clearChat();
+      $(input).value = v; $(button).disabled = false; $(button).click();
+      await atQuestion("Q02");
       return $("chatFeed");
     });
   }
-  await surface("chat: voice transcript and voice error", async (v) => {
-    clearChat(); S.convDone = false; VOICE._ttsPlaying = false;
-    globalThis.askConversationQuestion = async () => { throw new Error(v); };
-    $("micBtn").disabled = false;
+  await surface("chat: voice transcript", async (v) => {
+    $("cmtHybrid").click(); await startConversation(); clearChat();
+    VOICE._ttsPlaying = false; $("micBtn").disabled = false;
     VOICE.start = (done) => { setTimeout(() => done(v)); return true; };
     $("micBtn").click();
-    await wait(10);
+    await atQuestion("Q02");
     return $("chatFeed");
+  });
+  $("cmtChat").click();
+  await surface("chat: AI text and error text", (v) => {
+    clearChat(); addAIMsg(v); $("chatFeed").appendChild(chatErrorBubble(v)); return $("chatFeed");
   }, { times: 2 });
-  globalThis.askConversationQuestion = realAsk;
   await record("chat: line breaks kept", () => {
     clearChat(); addUserMsg("one\ntwo\n\nthree");
     check($("chatFeed").querySelectorAll("br").length === 3, "line breaks");
@@ -205,7 +289,6 @@ async function run() {
 
   // ---- Admin access ----
   $("dashboard").classList.add("hidden");
-  const visible = (id) => !$(id).classList.contains("hidden");
   const login = async (uid, password = "correct") => {
     ops.length = 0;
     $("btnAdminLogin").click();
@@ -363,5 +446,7 @@ async function run() {
   check(globalThis.xss === undefined, "hostile code ran");
 }
 
-addEventListener("load", () => run().catch((e) => failures.push(String(e.stack || e)))
+// Reports what finished if something hangs, instead of leaving the test to time out.
+const deadline = new Promise((resolve) => setTimeout(() => { failures.push(`stuck after: ${results.at(-1)}`); resolve(); }, 25_000));
+addEventListener("load", () => Promise.race([run(), deadline]).catch((e) => failures.push(String(e.stack || e)))
   .then(() => fetch("/result", { method: "POST", body: JSON.stringify({ results, failures, xss: globalThis.xss ?? null }) })));

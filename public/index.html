@@ -145,7 +145,7 @@
       <div class="sec-head">
         <div class="sec-badge">MODULE 01</div>
         <h2 class="sec-title">Career Conversation</h2>
-        <p class="sec-desc">The AI will ask you questions to understand exactly what you want to do. Answer honestly — there are no right or wrong answers.</p>
+        <p class="sec-desc">A short chat about what you enjoy and how you like to work. Answer honestly — there are no right or wrong answers.</p>
       </div>
       <div class="chat-box" id="chatBox">
 
@@ -164,14 +164,18 @@
           </div>
         </div>
 
-        <div class="chat-feed" id="chatFeed"></div>
+        <div class="conv-progress" id="convProgress" aria-live="polite"></div>
+        <div class="chat-feed" id="chatFeed" aria-live="polite"></div>
         <div class="chat-typing hidden" id="chatTyping">
           <img src="https://i.postimg.cc/pdx6CC83/Gemini-Generated-Image-rooaqqrooaqqrooa-removebg-preview.png" alt="Curious AI" class="ct-av">
           <span class="ct-dots"><b></b><b></b><b></b></span>
         </div>
 
+        <!-- answer options, drawn by script.js from the interview engine -->
+        <div class="chat-options" id="chatOptions"></div>
+
         <!-- ╔══════════════════════════════════════════╗
-             ║  HYBRID MODE — Mic zone (default)       ║
+             ║  HYBRID MODE — Mic zone                 ║
              ╚══════════════════════════════════════════╝ -->
         <div class="cmi-zone" id="chatMicZone">
 

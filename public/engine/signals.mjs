@@ -1,0 +1,160 @@
+// Turns one answer into structured signals. Tapped options use their own table in
+// questions.mjs. Typed text is matched against the fixed word lists below, so the same
+// words always give the same result and no AI is involved.
+
+// A trailing * matches any ending: "draw*" matches drawing and drawn.
+const INTEREST_WORDS = {
+  making_fixing: ["fix*", "repair*", "build things", "building things", "building models", "carpentry", "craft*", "tools", "make things", "making things"],
+  computing: ["coding", "code", "program*", "scratch", "python", "computer", "computers", "website*", "robot*", "make games", "making games", "small games", "app", "apps", "hacking", "software", "ai"],
+  maths_puzzles: ["puzzle*", "chess", "sudoku", "maths problems", "number*", "logic", "गणित"],
+  physical_science: ["experiment*", "physics", "chemistry", "chemical*", "space", "astronomy", "circuit*", "electronics", "rocket*"],
+  living_world: ["animal*", "plant*", "garden*", "nature", "biology", "pet", "pets", "wildlife", "farming", "environment", "जानवर"],
+  health_care: ["doctor*", "nurse*", "medicine", "medical", "first aid", "anatomy", "human body", "health", "hospital*", "bodies"],
+  visual_design: ["draw*", "sketch*", "paint*", "design*", "logo*", "fashion", "photo*", "editing", "edits", "animation", "चित्र*", "ड्राइंग"],
+  stories_media: ["story", "stories", "writing", "write", "poem*", "poetry", "acting", "drama", "theatre", "film*", "video editing", "vlog*", "singing", "music", "novel*", "कहानी*", "संगीत"],
+  people_society: ["psychology", "people", "listening to friends", "history", "culture*", "social work", "teaching"],
+  debate_fairness: ["debat*", "argu*", "law", "lawyer*", "politic*", "justice", "fair", "unfair", "news", "rights"],
+  money_trade: ["business", "sell*", "shop", "money", "stock*", "trading", "marketing", "dukan"],
+  organising_leading: ["organis*", "organiz*", "leading", "leader*", "captain", "event", "events", "planning"],
+  sport_movement: ["cricket", "football", "sport*", "badminton", "kabaddi", "running", "gym", "dance", "dancing", "yoga", "athlet*", "fitness", "kho kho", "swimming", "खेल*", "क्रिकेट"],
+};
+
+const SUBJECT_WORDS = {
+  maths: ["math", "maths", "mathematics", "algebra", "geometry", "ganit", "गणित"],
+  physical_science: ["physics", "chemistry", "science", "विज्ञान"],
+  biology: ["biology", "bio", "science", "विज्ञान"],
+  computers: ["computer", "computers", "coding", "ict"],
+  social_science: ["history", "geography", "civics", "political science", "social science", "social studies", "sst", "इतिहास"],
+  economics_money: ["economics", "commerce", "accounts", "business studies"],
+  languages: ["english", "hindi", "marathi", "sanskrit", "language*", "literature", "हिंदी", "हिन्दी"],
+  art_music: ["art", "drawing", "music", "craft", "चित्रकला", "संगीत"],
+  physical_education: ["pe", "sport*", "physical education", "games period", "खेल"],
+};
+
+const MOTIVE_WORDS = {
+  help_others: ["help*", "serve people"],
+  create: ["creat*", "new ideas"],
+  understand: ["understand*", "learn*", "discover*", "research"],
+  make_things_work: ["solve problems", "solving problems", "practical"],
+  independence: ["independen*", "own boss", "freedom", "my own decisions"],
+  society: ["society", "fair", "justice", "country", "nation"],
+  challenge: ["challeng*", "compet*", "win", "adventure"],
+};
+
+// Words for areas of work, used only for jobs a student is curious about or wants to avoid.
+const AREA_WORDS = {
+  engineering: ["engineer*", "architect*", "civil", "mechanical"],
+  tech_data: ["software", "coder", "coding", "programmer", "developer", "data", "hacker", "computer*", "ai"],
+  natural_sci: ["scientist", "environment*", "forest*", "farmer", "farming", "agriculture", "wildlife", "astronaut"],
+  health: ["doctor*", "nurse*", "medical", "medicine", "surgeon", "dentist", "hospital*", "physio*", "pharmac*", "healthcare", "डॉक्टर"],
+  design: ["designer*", "fashion", "artist", "animator"],
+  media: ["journalist*", "actor*", "actress", "writer*", "youtuber*", "filmmaker*", "director", "singer", "media"],
+  business: ["business*", "entrepreneur*", "startup*", "shop", "manager"],
+  finance: ["bank*", "accountant*", "ca", "chartered accountant", "accounts", "stock*", "finance"],
+  humanities: ["teacher*", "teaching", "psycholog*", "social work*", "historian", "counsellor"],
+  law_policy: ["lawyer*", "law", "judge", "ias", "ips", "police", "government", "politic*", "upsc"],
+  skilled: ["electrician*", "mechanic", "chef*", "cook", "plumber*", "carpenter*"],
+  sport: ["cricketer*", "footballer*", "athlete*", "sport*", "coach", "player", "fitness"],
+};
+
+const WORDS = { interest: INTEREST_WORDS, liking: SUBJECT_WORDS, confidence: SUBJECT_WORDS, motivation: MOTIVE_WORDS };
+
+const NEGATIVE = ["not", "dont", "doesnt", "didnt", "cant", "wont", "isnt", "hate", "hated", "dislike", "never", "boring", "bored",
+  "avoid", "except", "no", "without", "scared", "nahi", "nahin", "नहीं"];
+// Negative about a school subject, but not about an interest ("I work hard at cricket").
+const EFFORT = ["hard", "difficult", "tough", "struggle", "weak", "effort", "mushkil", "मुश्किल"];
+const POSITIVE = ["like", "love", "enjoy", "favourite", "favorite", "fun", "interesting", "good", "easy", "comfortable", "pasand", "पसंद"];
+const FAMILY = ["parents", "father", "mother", "dad", "mom", "mum", "papa", "mummy", "family", "माता", "पिता", "पापा", "मम्मी"];
+const WANTS = ["want", "wants", "wanted", "expect*", "says", "say", "told", "force*", "chahte", "चाहते"];
+const TENTATIVE = ["maybe", "perhaps", "sometimes", "might", "a bit", "a little", "kind of", "i think", "shayad", "शायद"];
+// Phrases that contain a negative word but mean something positive.
+const POSITIVE_PHRASES = ["cant stop", "never get bored", "never bored", "not boring", "not bad", "not hard", "not difficult", "why not", "no homework", "not only", "dont mind"];
+
+const VAGUE = ["yes", "no", "ok", "okay", "hmm", "nothing", "nothing much", "stuff", "things", "idk", "dont know", "no idea",
+  "not sure", "anything", "whatever", "maybe", "normal", "good", "fine", "dunno", "pata nahi", "kuch nahi", "nahi pata", "पता नहीं", "कुछ नहीं"];
+
+const FILLER = ["i", "im", "just", "um", "umm", "uh", "my", "on", "phone", "mobile", "reels", "instagram", "youtube", "scrolling", "sleep", "sleeping", "tv"];
+
+// Lower case, letters and numbers only, single spaces, padded so whole words can be matched.
+function normalise(text) {
+  const plain = text.toLowerCase().replace(/['’]/g, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+  return ` ${plain} `;
+}
+
+const has = (padded, word) => (word.endsWith("*") ? padded.includes(` ${word.slice(0, -1)}`) : padded.includes(` ${word} `));
+const hasAny = (padded, words) => words.some((w) => has(padded, w));
+
+// Splits text into clauses with a direction. A feeling carries on through a list:
+// in "I hate maths and physics, but love art", only art is positive.
+function clauses(text) {
+  const result = [];
+  const subjectPhrases = [["computer science", "computer"], ["social science", "sst"], ["political science", "civics"]];
+  for (const sentence of text.split(/[.;!?\n।]+|\b(?:but|however|lekin|magar)\b/i)) {
+    let direction = 1;
+    for (const part of sentence.split(/,|\band\b|\baur\b/i)) {
+      let words = normalise(part);
+      for (const [phrase, subject] of subjectPhrases) words = words.replaceAll(` ${phrase} `, ` ${subject} `);
+      for (const phrase of POSITIVE_PHRASES) words = words.replaceAll(` ${phrase} `, " good ");
+      const negative = hasAny(words, NEGATIVE);
+      const positive = !negative && hasAny(words, POSITIVE);
+      if (negative) direction = -1;
+      else if (positive) direction = 1;
+      if (words.trim()) result.push({
+        words, direction, positive,
+        effort: hasAny(words, EFFORT),
+        tentative: hasAny(words, TENTATIVE),
+        // "My parents want me to..." is never the student's own interest.
+        family: hasAny(words, FAMILY) && hasAny(words, WANTS),
+      });
+    }
+  }
+  return result;
+}
+
+/** True if the typed answer says too little to use. */
+export function isVague(text) {
+  const words = normalise(text).trim();
+  const meaningful = words.split(" ").filter((w) => !FILLER.includes(w)).join(" ");
+  return meaningful === "" || VAGUE.includes(words) || VAGUE.includes(meaningful);
+}
+
+/** True if the student says they do not want Science, in any answer. */
+export function rejectsScience(text) {
+  return clauses(text).some(({ words, direction }) => direction === -1
+    && hasAny(words, ["science", "pcm", "pcb", "विज्ञान"]));
+}
+
+/** Matches typed text. Returns [{ group, trait, value, word, certainty }], one per trait. */
+export function signalsFromText(group, value, text) {
+  const found = new Map();
+  if (!WORDS[group]) return [];
+  for (const { words, direction: feeling, effort, tentative, family } of clauses(text)) {
+    if (family) continue;
+    const direction = effort && WORDS[group] === SUBJECT_WORDS ? -1 : feeling;
+    for (const [trait, list] of Object.entries(WORDS[group])) {
+      const word = list.find((w) => has(words, w));
+      if (!word || found.has(trait)) continue;
+      const strength = tentative && group === "interest" ? Math.min(value, 0.3) : value;
+      found.set(trait, { group, trait, value: direction * strength, word: word.replace("*", ""), certainty: tentative ? "tentative" : "clear" });
+    }
+  }
+  // Disliking something is not evidence about what matters in work.
+  return [...found.values()].filter((s) => group !== "motivation" || s.value > 0);
+}
+
+/** Areas of work named in typed text: [{ clusterId, positive, family }]. */
+export function areasFromText(text) {
+  return clauses(text).flatMap(({ words, positive, family }) => Object.entries(AREA_WORDS)
+    .filter(([, list]) => hasAny(words, list))
+    .map(([clusterId]) => ({ clusterId, positive, family })));
+}
+
+/** The options a student tapped, checked against the question. Unknown IDs are ignored. */
+export function chosenOptions(question, selected = {}) {
+  return question.parts.flatMap((part) => {
+    const ids = new Set(Array.isArray(selected?.[part.key]) ? selected[part.key] : []);
+    const chosen = part.options.filter((o) => ids.has(o.id));
+    const exclusive = chosen.find((o) => o.exclusive);
+    return (exclusive ? [exclusive] : chosen.slice(0, part.max)).map((option) => ({ part: part.key, option }));
+  });
+}

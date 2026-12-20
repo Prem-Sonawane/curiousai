@@ -43,7 +43,7 @@ const IS_LOCAL_DEV = ["localhost", "127.0.0.1"].includes(window.location.hostnam
 /* ═══ STATE ═══════════════════════════════════════════════ */
 const S = {
   name:"", age:"", phone:"", email:"", city:"", theme:"dark",
-  history:[], qCount:0, MAX_Q:12, convDone:false,
+  history:[], convDone:false, careerProfile:null, ruledOut:null,
   questions:[], curQ:0, answers:{}, timerLeft:15*60, timerInterval:null,
   scores:{ numerical:0, logical:0, verbal:0, abstract:0, dataInt:0 },
   pool:[], ranked:[],
@@ -99,6 +99,7 @@ function chatErrorBubble(message) {
    Gemini – now calls our own serverless function with model & purpose
 ═══════════════════════════════════════════════════════════ */
 async function gemini(messages, maxTokens = 600, temp = 0.78, model = "gemini-2.5-flash", purpose = "general") {
+  if (S.isTestStudent) throw new Error("AI is turned off in local test mode.");
   const contents = [];
   let systemText = "";
 
@@ -857,107 +858,194 @@ function showWaitingScreen(uid) {
   };
 }
 
-/* ═══ CONVERSATION ═══════════════════════════════════════ */
-/* ═══════════════════════════════════════════════════════════
-   HARDCODED QUESTION BANK — 12 fixed questions + 1 closing.
-   Gemini only generates a warm 1-sentence acknowledgement of
-   the student's previous answer. The next question is always
-   appended from this array — never left to the AI to decide.
+/* ═══ CONVERSATION ═══════════════════════════════════════
+   public/engine/ decides every question, option, signal and when to stop.
+   This section only draws the interview and collects answers.
 ═══════════════════════════════════════════════════════════ */
-const CONV_QUESTIONS = [
-  // Q1 — opener (shown immediately, no prior answer to acknowledge)
-  `Hi {name}! Really glad you're here — this isn't a test, just an honest conversation to help figure out the right path for you after Class 10. What do you genuinely enjoy doing when nobody is telling you what to do — any hobby or thing you just can't stop thinking about?`,
-  // Q2
-  `What's your favourite subject in school, and what do you like about it?`,
-  // Q3
-  `Between Science, Commerce, and Arts — which stream feels most like you, even if you're not 100% sure yet?`,
-  // Q4
-  `If you're leaning toward Science, do you feel more drawn to Physics and Maths (PCM) or Biology (PCB)? And if it's Commerce or Arts, what draws you to it?`,
-  // Q5
-  `Within that, is there a specific field that excites you — like engineering, medicine, coding, finance, or design?`,
-  // Q6
-  `When you face a problem, do you prefer figuring out the logic behind it step by step, or do you jump straight to a creative idea?`,
-  // Q7
-  `Do you prefer working alone or in a team — and are you usually the one leading or the one supporting?`,
-  // Q8
-  `Imagine yourself at 25 — what does your life look like?`,
-  // Q9
-  `What's your dream profession, even if it sounds unrealistic right now?`,
-  // Q10
-  `Is there any career or type of work you know for sure you never want to do?`,
-  // Q11
-  `Who is someone you really look up to — and what is it about them that inspires you?`,
-  // Q12
-  `What's one thing you're genuinely good at that nobody really taught you?`,
-];
+let interviewEngine = null;   // the loaded modules
+let interview = null;         // the current interview
+let conversationAdapter = null;
+let interviewBusy = false;    // true while the next question is being prepared
 
-const CONV_CLOSING = `Thank you so much, {name} — it was wonderful getting to know you! You'll now move on to a short aptitude test, so just do your best and have fun with it. Good luck!`;
-
-const ACK_SYSTEM_PROMPT = `You are a warm and friendly career counsellor for Indian Class 10 students.
-The student just answered a question. Write 1 to 2 sentences acknowledging their answer in a way that feels personal and genuine — as if you actually read and understood exactly what they said.
-
-Rules:
-- Directly reference what the student said — never give a generic response like "That's great!" or "Interesting!" alone.
-- Maximum 30 words total.
-- Do NOT ask any question — a separate question will be added after your response.
-- Do NOT suggest careers or give advice.
-- Sound warm, human, and genuinely interested — like a cool mentor who actually cares.
-- Plain English only. No markdown, no bullet points, no emojis.
-
-Examples of GOOD responses:
-- Student said "I like biology and anatomy" → "Biology and anatomy is such a fascinating area — the human body really is one of the most complex things in existence!"
-- Student said "MS Dhoni" → "MS Dhoni is such an inspiring pick — his calm and composure under pressure is truly one of a kind!"
-- Student said "I don't know" → "That's completely okay — most people your age are still figuring this out, and that's totally normal!"
-- Student said "Drawing" → "Drawing is a beautiful skill — and the fact that you taught yourself makes it even more special!"
-- Student said "A rich person" → "Ha, nothing wrong with that ambition — wanting financial freedom is a very real and valid goal!"
-
-Examples of BAD responses (never do these):
-- "That's great!" (too generic, doesn't reference their answer)
-- "Interesting choice!" (hollow, says nothing personal)
-- "Wow, amazing!" (empty praise)`;
-
-function startConversation() {
-  const opener = CONV_QUESTIONS[0].replace(/{name}/g, S.name);
-  addAIMsg(opener); addHistory("assistant", opener); S.qCount = 1;
-  if (S.convMode === 'chat') {
-    const ta = document.getElementById("chatTA");
-    if (ta) { ta.disabled = false; ta.focus(); }
-  }
+// Dynamic import, because this file is a classic script and the engine is modules.
+async function loadInterviewEngine() {
+  const [controller, conversation, safety] = await Promise.all([
+    import("./engine/interview.mjs"), import("./engine/conversation.mjs"), import("./engine/safety.mjs"),
+  ]);
+  return { ...controller, ...conversation, ...safety };
 }
+
+// Random, so the profile cannot be linked to an account, phone number or name.
+function randomId() {
+  return [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function startConversation() {
+  setLock(true);
+  try {
+    interviewEngine = interviewEngine || await loadInterviewEngine();
+  } catch (err) {
+    console.error("Interview failed to load:", err);
+    showConversationRetry();
+    return;
+  }
+  interview = interviewEngine.createInterview({ sessionId: randomId() });
+  // Local testing never calls an AI service. The live adapter is a placeholder until an
+  // authenticated endpoint exists, so students see the engine's own wording.
+  conversationAdapter = S.isTestStudent ? interviewEngine.createMockAdapter() : interviewEngine.createServerAdapter();
+  addAIMsg(`Hi ${S.name}! This is a relaxed chat, not a test. There are no right or wrong answers, and "Not sure yet" is always fine. Please do not share phone numbers or addresses here.`);
+  await askNextQuestion();
+}
+
+function showConversationRetry() {
+  const retry = el("button", "chip chip-send", "Try again");
+  retry.addEventListener("click", () => { document.getElementById("chatOptions").replaceChildren(); startConversation(); });
+  document.getElementById("chatFeed").appendChild(chatErrorBubble("The conversation could not load. Please check your connection."));
+  document.getElementById("chatOptions").replaceChildren(retry);
+}
+
+async function askNextQuestion() {
+  const question = interview.current();
+  if (!question) { showInterviewSummary(); return; }
+  interviewBusy = true;
+  setLock(true); setTyping(true);
+  const wording = await interviewEngine.phraseQuestion(conversationAdapter, question, interview.conversationContext());
+  setTyping(false);
+  interviewBusy = false;
+
+  const text = [wording.acknowledgement, wording.questionText].filter(Boolean).join(" ");
+  setLock(false);
+  addAIMsg(text);
+  addHistory("assistant", text);
+  renderAnswerOptions(question);
+  const { number, about } = interview.progress();
+  document.getElementById("convProgress").textContent = `Discovery conversation: ${number} of about ${about}`;
+}
+
 function addHistory(role,content){S.history.push({role,content});}
 
-async function askConversationQuestion() {
-  // qCount is 1-based. After opener (Q1), student answers → qCount becomes 2 → serve Q2, etc.
-  // When qCount > 12, serve closing message (no Gemini call needed).
-  const nextQIndex = S.qCount; // CONV_QUESTIONS index to serve next
+// Draws the engine's options. Single choices are sent at once. Others wait for "Send".
+function renderAnswerOptions(question) {
+  const box = document.getElementById("chatOptions");
+  const instant = question.parts.length === 1 && question.parts[0].max === 1;
+  const groups = question.parts.map((part) => {
+    const row = el("div", "chip-row", ...part.options.map((option) => {
+      const chip = el("button", "chip", option.label);
+      chip.type = "button";
+      chip.dataset.part = part.key;
+      chip.dataset.option = option.id;
+      chip.setAttribute("aria-pressed", "false");
+      chip.addEventListener("click", () => {
+        toggleChip(chip, part, option, row);
+        if (instant) submitInterviewAnswer({ selected: selectedChips() });
+      });
+      return chip;
+    }));
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", part.label || question.text);
+    return el("div", "chip-group", ...(part.label ? [el("div", "chip-label", part.label)] : []), row);
+  });
 
-  if (nextQIndex >= CONV_QUESTIONS.length) {
-    // All 12 questions done — return closing token
-    return "[CLOSING]";
+  const unsure = el("button", "chip chip-quiet", "Not sure yet");
+  unsure.addEventListener("click", () => submitInterviewAnswer({ selected: { unsure: true }, label: "Not sure yet" }));
+  const other = el("button", "chip chip-quiet", "Something else");
+  other.addEventListener("click", focusTextInput);
+  const actions = el("div", "chip-row chip-actions", unsure, other);
+  if (!instant) {
+    const send = el("button", "chip chip-send", "Send");
+    send.addEventListener("click", () => submitInterviewAnswer({ selected: selectedChips() }));
+    actions.append(send);
   }
+  for (const button of actions.children) button.type = "button";
+  box.replaceChildren(...groups, actions);
+  box.scrollTop = 0;
+  scrollFeed();
+}
 
-  // Get the hardcoded next question
-  const nextQuestion = CONV_QUESTIONS[nextQIndex];
-
-  // Ask Gemini only for a 1-sentence warm acknowledgement of the last student answer
-  const lastUserMsg = [...S.history].reverse().find(m => m.role === "user");
-  let ack = "";
-  if (lastUserMsg) {
-    try {
-      ack = await gemini([
-        { role: "system", content: ACK_SYSTEM_PROMPT },
-        { role: "user",   content: lastUserMsg.content }
-      ], 120, 0.9);
-      // Strip any question marks Gemini sneaks in, keep full sentences
-      ack = ack.replace(/[?]/g, "").trim();
-      if (ack && !/[.!]$/.test(ack)) ack = ack + ".";
-      if (ack) ack = ack + " ";
-    } catch(e) {
-      ack = ""; // if Gemini fails, just show the question directly
-    }
+function toggleChip(chip, part, option, row) {
+  const pressed = (c) => c.getAttribute("aria-pressed") === "true";
+  const press = (c, on) => c.setAttribute("aria-pressed", String(on));
+  if (pressed(chip)) { press(chip, false); return; }
+  const others = [...row.children].filter((c) => c !== chip && pressed(c));
+  const exclusive = (c) => part.options.find((o) => o.id === c.dataset.option).exclusive;
+  if (option.exclusive || part.max === 1) others.forEach((c) => press(c, false));
+  else {
+    others.filter(exclusive).forEach((c) => press(c, false));
+    if (others.filter((c) => !exclusive(c)).length >= part.max) return; // already at the limit
   }
+  press(chip, true);
+}
 
-  return ack + nextQuestion;
+function selectedChips() {
+  const selected = {};
+  document.querySelectorAll('#chatOptions .chip[aria-pressed="true"]').forEach((chip) => {
+    (selected[chip.dataset.part] ??= []).push(chip.dataset.option);
+  });
+  return selected;
+}
+
+function focusTextInput() {
+  if (S.convMode !== "chat" && S.hybridInput !== "keyboard") document.getElementById("switchToKeyboard").click();
+  document.getElementById(S.convMode === "chat" ? "chatTA" : "hybridTA").focus();
+}
+
+// What the student sees as their own message.
+function answerText(question, selected, text) {
+  const parts = question.parts.map((part) => {
+    const labels = part.options.filter((o) => selected[part.key]?.includes(o.id)).map((o) => o.label);
+    if (!labels.length) return "";
+    const heading = question.parts.length > 1 && part.label ? part.label.replace(/ \(.*\)/, "") + ": " : "";
+    return heading + labels.join(", ");
+  });
+  return [...parts, text].filter(Boolean).join("\n");
+}
+
+// The only way an answer enters the interview, from chips, typing or voice.
+async function submitInterviewAnswer({ selected = {}, text = "", label = "" }) {
+  const question = interview?.current();
+  if (!question || interviewBusy || S.convDone) return;
+  const shown = label || answerText(question, selected, text);
+  const result = interview.answer({ selected, text });
+  if (result.type === "empty") return;
+
+  addUserMsg(shown);
+  if (result.type === "support") { // fixed message; the answer is not kept or sent anywhere
+    addAIMsg(interviewEngine.SUPPORT_MESSAGE);
+    return;
+  }
+  // Later stages send this history to the AI, so it holds the engine's labels only:
+  // never typed words, and nothing from private answers.
+  const record = interview.answers().at(-1);
+  const said = record.options.length ? record.options.map((o) => o.label) : interview.conversationContext().facts;
+  if (!record.private && said.length) addHistory("user", said.join(", "));
+  document.getElementById("chatOptions").replaceChildren();
+  await askNextQuestion();
+}
+
+function showInterviewSummary() {
+  const result = interview.result();
+  S.careerProfile = result.profile;   // used by the career engine in a later phase
+  S.ruledOut = result.ruledOut;
+  setLock(true);
+  document.getElementById("convProgress").textContent = "Discovery conversation complete";
+
+  const next = el("button", "chip chip-send", "Continue to the next activity");
+  next.id = "btnInterviewContinue";
+  next.addEventListener("click", () => {
+    document.getElementById("chatOptions").replaceChildren();
+    finishConversation();
+  }, { once: true });
+
+  const list = (items) => el("ul", "", ...items.map((item) => el("li", "", item)));
+  const feed = document.getElementById("chatFeed");
+  const card = feed.appendChild(el("div", "interview-summary",
+    el("h3", "", "What you shared with me"),
+    ...result.summary.shared.flatMap(({ title, items }) => [el("h4", "", title), list(items)]),
+    el("h4", "", "What is still open"),
+    list(result.summary.unclear),
+    el("p", "", "This is a summary, not a result or a recommendation. People change, and so can this.")));
+  document.getElementById("chatOptions").replaceChildren(next);
+  feed.scrollTop = card.offsetTop - feed.offsetTop; // start reading from the top
 }
 
 function setInputState(locked) {
@@ -1056,37 +1144,12 @@ function setLock(v) {
   }
 }
 
-async function sendMessage() {
+function sendMessage() {
   const ta=document.getElementById("chatTA");
-  const text=ta.value.trim(); if(!text||S.convDone)return;
-  addUserMsg(text); addHistory("user",text);
-  ta.value=""; ta.style.height="auto"; setLock(true); setTyping(true);
-  try {
-    const reply = await askConversationQuestion();
-    setTyping(false);
-
-    if (reply === "[CLOSING]") {
-      // All 12 questions answered — show fixed closing message then finish
-      const closing = CONV_CLOSING.replace(/{name}/g, S.name);
-      addAIMsg(closing); addHistory("assistant", closing);
-      setTimeout(() => finishConversation(), 400);
-      return;
-    }
-
-    // Normal turn — reply is already (ack + hardcoded question), no sentence trimming needed
-    addAIMsg(reply); addHistory("assistant", reply);
-    S.qCount++;
-
-    if (S.convMode === 'chat' && !S.convDone) setLock(false);
-  } catch(err){
-    setTyping(false);
-    document.getElementById('chatFeed').appendChild(chatErrorBubble(err.message)); scrollFeed();
-    VOICE._ttsPlaying=false; VOICE._ttsQueue=[];
-    if(!S.convDone){
-      setLock(false);
-      setInputState(false);
-    }
-  }
+  const text=ta.value.trim();
+  if (interviewBusy) return;
+  ta.value=""; ta.style.height="auto";
+  submitInterviewAnswer({ selected: selectedChips(), text });
 }
 
 function finishConversation() {
@@ -2303,7 +2366,7 @@ document.addEventListener("DOMContentLoaded",()=>{
     this.style.height = Math.min(this.scrollHeight, 120) + "px";
   });
 
-  S.convMode    = 'hybrid';
+  S.convMode    = 'chat'; // typed chat by default; voice only if the student chooses it
   S.hybridInput = 'mic';
 
   function applyConvMode(mode, opts = {}) {
@@ -2390,28 +2453,9 @@ document.addEventListener("DOMContentLoaded",()=>{
     const hta = document.getElementById('hybridTA');
     if (!hta) return;
     const text = hta.value.trim();
-    if (!text || S.convDone) return;
-    addUserMsg(text); addHistory('user', text);
+    if (interviewBusy || S.convDone) return;
     hta.value = ''; hta.style.height = 'auto';
-    setLock(true); setTyping(true);
-    (async () => {
-      try {
-        const reply = await askConversationQuestion();
-        setTyping(false);
-        if (reply === '[CLOSING]') {
-          const closing = CONV_CLOSING.replace(/{name}/g, S.name);
-          addAIMsg(closing); addHistory('assistant', closing);
-          setTimeout(() => finishConversation(), 400);
-          return;
-        }
-        addAIMsg(reply); addHistory('assistant', reply); S.qCount++;
-      } catch(err) {
-        setTyping(false);
-        document.getElementById('chatFeed').appendChild(chatErrorBubble(err.message)); scrollFeed();
-        VOICE._ttsPlaying = false; VOICE._ttsQueue = [];
-        if (!S.convDone) { setLock(false); setInputState(false); }
-      }
-    })();
+    submitInterviewAnswer({ selected: selectedChips(), text });
   }
 
   document.getElementById('hybridSendBtn').addEventListener('click', sendHybridMessage);
@@ -2423,7 +2467,7 @@ document.addEventListener("DOMContentLoaded",()=>{
     this.style.height = Math.min(this.scrollHeight, 120) + 'px';
   });
 
-  applyConvMode('hybrid', { silent: true });
+  applyConvMode('chat', { silent: true });
 
   let listening = false;
   document.getElementById('micBtn').addEventListener('click', () => {
@@ -2441,32 +2485,8 @@ document.addEventListener("DOMContentLoaded",()=>{
       (transcript) => {
         if (!transcript.trim()) return;
         if (preview) preview.textContent = '';
-        btn.disabled = true; btn.classList.remove('listening'); listening = false;
-        if (micStatus) micStatus.textContent = 'AI is thinking…';
-
-        addUserMsg(transcript); addHistory('user', transcript);
-
-        (async () => {
-          const typingEl = document.getElementById('chatTyping');
-          if (typingEl) typingEl.classList.remove('hidden');
-          try {
-            const reply = await askConversationQuestion();
-            if (typingEl) typingEl.classList.add('hidden');
-            if (reply === '[CLOSING]') {
-              const closing = CONV_CLOSING.replace(/{name}/g, S.name);
-              addAIMsg(closing); addHistory('assistant', closing);
-              setTimeout(() => finishConversation(), 400);
-              return;
-            }
-            addAIMsg(reply); addHistory('assistant', reply); S.qCount++;
-          } catch(err) {
-            if (typingEl) typingEl.classList.add('hidden');
-            document.getElementById('chatFeed').appendChild(chatErrorBubble(err.message)); scrollFeed();
-            btn.disabled = false;
-            VOICE._ttsPlaying = false; VOICE._ttsQueue = [];
-            if (!S.convDone) setInputState(false);
-          }
-        })();
+        btn.classList.remove('listening'); listening = false;
+        submitInterviewAnswer({ selected: selectedChips(), text: transcript });
       },
       () => { listening = false; btn.classList.remove('listening'); }
     );

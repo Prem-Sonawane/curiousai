@@ -3,6 +3,12 @@ globalThis.ops = [];
 globalThis.pdfText = [];
 globalThis.docs = { completedSessions: [], sessionRequests: [], admins: [] };
 globalThis.readError = null; // set to make every document read fail
+// Every network request the page makes, apart from the final test result.
+globalThis.networkLog = [];
+{
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (url, ...rest) => { if (url !== "/result") networkLog.push(String(url)); return realFetch(url, ...rest); };
+}
 globalThis.alert = (m) => ops.push(`alert ${m}`);
 globalThis.confirm = (m) => { ops.push(`confirm ${m}`); return true; };
 

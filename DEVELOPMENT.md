@@ -26,10 +26,18 @@ This is a convenience switch, not a security control: it grants no Firebase iden
 
 ### Limits of local testing
 
-A static server does not run `api/`. Conversation and aptitude work (without AI acknowledgements or server voice), but career suggestions and the report fail. Testing those needs the API functions running locally with a funded Gemini key.
+The discovery conversation and aptitude test work fully offline. A test student never reaches Gemini: the conversation uses a mock adapter, and `gemini()` refuses to run. Career suggestions and the report therefore show an error after the aptitude test. That is expected.
 
 The page still loads the Firebase SDK and other assets from the internet.
 
+### The conversation code
+
+- `public/engine/interview.mjs` chooses questions, reads answers and decides when to stop. Questions, options and their signals are in `questions.mjs`, and typed-text matching is in `signals.mjs`.
+- `public/engine/conversation.mjs` holds the adapter interface, the mock, the server placeholder and the checks on AI wording.
+- `public/script.js` only draws the interview. Live students currently see the engine's own wording, because the server adapter is a placeholder until an authenticated endpoint exists (F-02).
+
+Run all tests with `npm test`.
+
 ### Removing it
 
-Delete `IS_LOCAL_DEV`, `addTestStudentButton`, `enterAsTestStudent`, the `if (IS_LOCAL_DEV)` line in `initOnboarding`, the `S.isTestStudent` guard, the `.dev-btn` and `.dev-banner` styles, and this section.
+Delete `IS_LOCAL_DEV`, `addTestStudentButton`, `enterAsTestStudent`, the `if (IS_LOCAL_DEV)` line in `initOnboarding`, the `S.isTestStudent` checks, the `.dev-btn` and `.dev-banner` styles, and this section.
