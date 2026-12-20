@@ -1,5 +1,5 @@
-// INTERNAL seed catalogue for testing card selection. Not reviewed and not for students.
-// Reviewed career content arrives in Phase E.
+// The career catalogue used for selection. What students read is in career-content.mjs.
+// Not reviewed by a career counsellor yet, so not ready for real students.
 //
 // streamTags: streams this career is linked to for the card-diversity rules. An empty
 //   list means it is not tied to one stream. This is not eligibility information.

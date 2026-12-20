@@ -43,7 +43,7 @@ const IS_LOCAL_DEV = ["localhost", "127.0.0.1"].includes(window.location.hostnam
 /* ═══ STATE ═══════════════════════════════════════════════ */
 const S = {
   name:"", age:"", phone:"", email:"", city:"", theme:"dark",
-  history:[], convDone:false, careerProfile:null, ruledOut:null,
+  history:[], convDone:false, careerProfile:null, ruledOut:null, rankedCareerIds:null,
   questions:[], answers:{}, // read by the older PDF report; no longer filled
   scores:{ numerical:0, logical:0, verbal:0, abstract:0, dataInt:0 },
   pool:[], ranked:[],
@@ -360,27 +360,10 @@ const VOICE = {
       throw new Error(e?.error?.message || `STT ${res.status}`);
     }
 
-    const data    = await res.json();
-    const rawText = data.results?.[0]?.alternatives?.[0]?.transcript?.trim() ?? '';
-    console.log('📝 Raw transcript:', rawText);
-    if (!rawText) return '';
-
-    try {
-      const corrected = await gemini([
-        { role: 'system', content:
-          'You are a transcript corrector for a career counselling app for Indian Class 10 students. ' +
-          'Fix ONLY obvious speech-to-text errors, especially: JEE, NEET, PCM, PCB, BITSAT, ' +
-          'MHT-CET, CBSE, ICSE, IIT, NIT, MBBS, Class 10, Class 11, Class 12, SSC. ' +
-          'Do NOT change meaning, rephrase, or add anything. Return ONLY the corrected text.'
-        },
-        { role: 'user', content: rawText }
-      ], 300, 0.05);
-      console.log('✅ Corrected:', corrected);
-      return corrected || rawText;
-    } catch(e) {
-      console.warn('Correction failed, using raw:', e);
-      return rawText;
-    }
+    // The student checks and corrects the text before sending it. It never goes to an AI,
+    // and it is not logged.
+    const data = await res.json();
+    return data.results?.[0]?.alternatives?.[0]?.transcript?.trim() ?? '';
   },
 
   _ttsQueue:   [],
@@ -817,10 +800,11 @@ let interviewBusy = false;    // true while the next question is being prepared
 
 // Dynamic import, because this file is a classic script and the engine is modules.
 async function loadInterviewEngine() {
-  const [controller, conversation, safety, aptitude] = await Promise.all([
+  const modules = await Promise.all([
     import("./engine/interview.mjs"), import("./engine/conversation.mjs"), import("./engine/safety.mjs"), import("./engine/aptitude.mjs"),
+    import("./engine/exploration.mjs"), import("./engine/ranking.mjs"),
   ]);
-  return { ...controller, ...conversation, ...safety, ...aptitude };
+  return Object.assign({}, ...modules);
 }
 
 // Random, so the profile cannot be linked to an account, phone number or name.
@@ -948,7 +932,7 @@ function answerText(question, selected, text) {
   return [...parts, text].filter(Boolean).join("\n");
 }
 
-// The only way an answer enters the interview, from chips, typing or voice.
+// The only way an answer enters the interview: from chips, or text the student chose to send.
 async function submitInterviewAnswer({ selected = {}, text = "", label = "" }) {
   const question = interview?.current();
   if (!question || interviewBusy || S.convDone) return;
@@ -1096,6 +1080,7 @@ function sendMessage() {
   const ta=document.getElementById("chatTA");
   const text=ta.value.trim();
   if (interviewBusy) return;
+  document.getElementById("voiceHint").classList.add("hidden");
   ta.value=""; ta.style.height="auto";
   submitInterviewAnswer({ selected: selectedChips(), text });
 }
@@ -1165,141 +1150,174 @@ function moveActivity(step) {
   if (activity.view()) document.getElementById("qbText").focus({ preventScroll: true });
 }
 
-// The career cards are the next phase, so the journey stops here for now. The older
-// Gemini cards are deliberately not started: they ignore this profile.
 function finishActivity() {
   const results = activity.results();
   S.careerProfile = interviewEngine.addAptitude(S.careerProfile, results);
   markDone("aptitude");
   for (const id of ["aptProgress", "questionBlock", "aptNav"]) document.getElementById(id).classList.add("hidden");
+  const next = el("button", "btn-next", "See careers to explore →");
+  next.id = "btnExplore";
+  next.addEventListener("click", () => { next.remove(); startExploration(); });
   const box = document.getElementById("aptFeedback");
   box.replaceChildren(
     el("h3", "", "Thank you for working through this"),
     ...interviewEngine.feedbackFor(results).map((line) => el("p", "", line)),
-    el("p", "apt-feedback-next", "That is everything for now. Exploring career ideas is the next step, and it is still being prepared."));
+    next);
   box.classList.remove("hidden");
   box.focus();
 }
 
-/* ═══ PROFESSIONS — AI generated (NO FALLBACK) ═════════════ */
-async function initProfessions() {
-  S.ranked = [];
-  const grid = document.getElementById("profGrid");
-  resetSlots();
-  document.getElementById("rankCount").textContent = "0";
-  document.getElementById("btnGenerate").disabled = true;
+/* ═══ CAREER EXPLORATION CARDS ═══════════════════════════
+   public/engine/ chooses the careers and writes every line from local content.
+   No AI, no scores and no streams. Choices last only until the page is closed.
+═══════════════════════════════════════════════════════════ */
+let exploration = null;   // { mode, intro, cards }
+let ranking = null;
 
-  // Show loading skeletons
-  grid.replaceChildren();
-  for (let i = 0; i < 10; i++) {
-    grid.appendChild(el("div", "prof-card prof-skeleton",
-      el("div", "sk-emoji"), el("div", "sk-title"), el("div", "sk-desc")));
-  }
-
+function startExploration({ includeAvoided = false } = {}) {
+  revealSection("sec-professions");
+  markActive("professions");
+  const ruledOut = includeAvoided ? { science: S.ruledOut?.science } : S.ruledOut ?? {};
   try {
-    // Clean conversation text: remove double quotes, backslashes, newlines, and non-ASCII
-    const clean = (str) => str
-      .replace(/["\\\n\r\t]/g, ' ')
-      .replace(/[^\x20-\x7E]/g, '')
-      .substring(0, 120);
-    const convStr = S.history
-      .filter(m => m.role === "user")
-      .map(m => clean(m.content))
-      .join(" | ");
-    const aptStr = Object.entries(S.scores)
-      .map(([k, v]) => `${CAT_LABEL[k]}: ${v}%`)
-      .join(", ");
-
-    const prompt = `Generate exactly 10 career options for an Indian Class 10 student. Return ONLY a valid JSON array. No extra text.
-
-Student: ${S.name}
-Conversation: ${convStr}
-Aptitude: ${aptStr}
-
-Each object must have exactly these keys:
-- "e": emoji (string)
-- "t": career title (short, 2-4 words)
-- "d": description (one sentence, max 10 words)
-- "s": stream (PCM, PCB, Commerce, Arts, or Any)
-
-Example: {"e":"🤖","t":"AI Engineer","d":"Builds intelligent systems","s":"PCM"}
-
-Output must be a JSON array of 10 objects. Do not include any other text.`;
-
-    const raw = await gemini(
-      [{ role: "system", content: "You are a JSON generator. Output only valid JSON arrays. Never include any other text or markdown." }, { role: "user", content: prompt }],
-      2500, // increased token limit
-      0.7,
-      "gemini-2.5-flash",
-      "careers"
-    );
-
-    console.log("Raw Gemini response:", raw);
-
-    // Extract JSON array from response (in case Gemini adds anything)
-    let jsonStr = raw;
-    const match = raw.match(/\[\s*\{.*\}\s*\]/s);
-    if (match) jsonStr = match[0];
-
-    // Repair common JSON issues: unescape quotes inside string values
-    function repairJSON(str) {
-      // This is a basic repair: replace unescaped double quotes inside string values
-      // We'll use a simple regex that looks for "key": "value" and escapes any quotes inside value
-      // A more robust solution would use a JSON parser with error recovery, but this works for common cases.
-      return str.replace(/(?<!\\)"([^"]*?)(?<!\\)"/g, (match, content) => {
-        const escapedContent = content.replace(/"/g, '\\"');
-        return `"${escapedContent}"`;
-      });
-    }
-
-    let pool;
-    try {
-      pool = JSON.parse(jsonStr);
-    } catch (firstError) {
-      console.warn("First parse failed, attempting repair...");
-      const repaired = repairJSON(jsonStr);
-      try {
-        pool = JSON.parse(repaired);
-      } catch (secondError) {
-        console.error("Repair also failed. Raw substring:", jsonStr.substring(0, 500));
-        throw new Error(`Invalid JSON from Gemini: ${firstError.message}`);
-      }
-    }
-
-    if (!Array.isArray(pool) || pool.length !== 10) {
-      throw new Error(`Expected 10 careers, got ${pool.length}`);
-    }
-    S.pool = pool;
-
-    grid.replaceChildren();
-    pool.forEach((p, i) => {
-      const c = careerText(p);
-      const card = el("div", "prof-card",
-        el("span", "pc-emoji", c.emoji),
-        el("div", "pc-title", c.title),
-        el("div", "pc-desc", c.desc),
-        el("div", "pc-stream", c.stream));
-      card.dataset.i = i;
-      card.style.animationDelay = `${i * 0.05}s`;
-      card.addEventListener("click", () => toggleProf(i, card));
-      grid.appendChild(card);
-    });
+    exploration = interviewEngine.buildExploration(S.careerProfile, { ruledOut });
+    ranking = interviewEngine.createRanking(exploration.cards.map((c) => c.id));
   } catch (err) {
-    console.error("Career generation failed:", err);
-    grid.replaceChildren(styledEl("div", "", "grid-column:1/-1; text-align:center; color:var(--red); padding: 2rem;",
-      `⚠️ Could not generate personalised careers: ${err.message}`, el("br"), "Please try again later."));
-    document.getElementById("btnGenerate").disabled = true;
+    console.error("Career cards failed:", err);
+    showExplorationProblem(err.code === "TOO_FEW");
     return;
   }
-
-  document.getElementById("btnGenerate").onclick = () => {
-    markDone("professions");
-    markActive("report");
-    showDashboard();
-  };
+  showExplorePanel("exploreChoose");
+  document.getElementById("exploreIntro").replaceChildren(...exploration.intro.map((line) => el("p", "", line)));
+  document.getElementById("exploreGrid").replaceChildren(...exploration.cards.map(careerCard));
+  renderRanking("");
 }
 
-// Career values come from the AI or the database. Never trust their type.
+function showExplorePanel(id) {
+  for (const panel of ["exploreProblem", "exploreChoose", "exploreDone"]) {
+    document.getElementById(panel).classList.toggle("hidden", panel !== id);
+  }
+}
+
+function showExplorationProblem(tooFew) {
+  const button = el("button", "btn-next", tooFew ? "Include the areas I wanted to avoid" : "Try again");
+  button.addEventListener("click", () => startExploration({ includeAvoided: tooFew }));
+  document.getElementById("exploreProblem").replaceChildren(
+    el("h3", "", tooFew ? "There are not enough careers left to show" : "We could not prepare your cards"),
+    el("p", "", tooFew
+      ? "You asked to avoid many areas, so fewer than eight careers are left. You can include those areas again, just to compare."
+      : "Something went wrong on our side. Your answers are still here, so please try again."),
+    button);
+  showExplorePanel("exploreProblem");
+}
+
+function careerCard(career) {
+  const list = (items) => el("ul", "", ...items.map((item) => el("li", "", item)));
+  const button = el("button", "explore-pick");
+  button.type = "button";
+  button.addEventListener("click", () => pickCareer(career.id));
+  const heading = el("h3", "", career.title);
+  heading.id = `career-${career.id}`;
+  const card = el("article", "explore-card",
+    el("div", "explore-label", career.label),
+    heading,
+    el("div", "explore-area", career.area),
+    el("p", "", career.description),
+    el("h4", "", career.reasonsTitle), list(career.reasons),
+    el("h4", "", "Useful skills to explore"), el("p", "", career.skills.join(" · ")),
+    el("h4", "", "What you could explore after Class 10"), list(career.next),
+    ...(career.note ? [el("p", "explore-note", career.note)] : []),
+    button);
+  card.dataset.career = career.id;
+  card.setAttribute("aria-labelledby", heading.id);
+  return card;
+}
+
+const careerTitle = (id) => exploration.cards.find((c) => c.id === id).title;
+
+function pickCareer(id) {
+  const result = ranking.toggle(id);
+  const place = ranking.ids().indexOf(id) + 1;
+  renderRanking({
+    added: `${careerTitle(id)} added as number ${place}.`,
+    removed: `${careerTitle(id)} removed.`,
+    full: "You already have five. Remove one to add another.",
+  }[result] ?? "");
+}
+
+function renderRanking(message) {
+  const ids = ranking.ids();
+  const total = interviewEngine.RANK_COUNT;
+  document.querySelectorAll(".explore-card").forEach((card) => {
+    const place = ids.indexOf(card.dataset.career) + 1;
+    const button = card.querySelector(".explore-pick");
+    card.classList.toggle("selected", place > 0);
+    button.textContent = place ? `Number ${place} in your top five. Remove`
+      : ids.length >= total ? "You have five. Remove one to add this" : "Add to my top five";
+    button.setAttribute("aria-label", `${button.textContent}: ${careerTitle(card.dataset.career)}`);
+    button.setAttribute("aria-pressed", String(place > 0));
+    button.classList.toggle("is-full", !place && ids.length >= total);
+  });
+
+  const rows = Array.from({ length: total }, (_, i) => {
+    const id = ids[i];
+    if (!id) return el("li", "rank-row rank-row--empty", el("span", "rank-number", String(i + 1)), el("span", "rank-title", "Choose a card"));
+    const control = (text, action, run, disabled = false) => {
+      const button = el("button", "rank-button", text);
+      button.type = "button";
+      button.disabled = disabled;
+      button.dataset.action = action;
+      button.setAttribute("aria-label", `${{ up: "Move up", down: "Move down", remove: "Remove" }[action]}: ${careerTitle(id)}`);
+      button.addEventListener("click", run);
+      return button;
+    };
+    const row = el("li", "rank-row",
+      el("span", "rank-number", String(i + 1)), el("span", "rank-title", careerTitle(id)),
+      control("↑", "up", () => moveCareer(id, -1), i === 0),
+      control("↓", "down", () => moveCareer(id, 1), i === ids.length - 1),
+      control("✕", "remove", () => { pickCareer(id); document.getElementById("rankHeading").focus({ preventScroll: true }); }));
+    row.dataset.career = id;
+    return row;
+  });
+  document.getElementById("rankList").replaceChildren(...rows);
+  document.getElementById("rankCount").textContent = `${ids.length} of ${total} chosen`;
+  document.getElementById("rankStatus").textContent = message;
+  document.getElementById("btnRankReset").disabled = ids.length === 0;
+  document.getElementById("btnRankContinue").disabled = !ranking.isComplete();
+}
+
+function moveCareer(id, step) {
+  if (!ranking.move(id, step)) return;
+  renderRanking(`${careerTitle(id)} is now number ${ranking.ids().indexOf(id) + 1}.`);
+  // Keep keyboard focus on the career that moved, even if it reached the end of the list.
+  const row = document.querySelector(`#rankList [data-career="${id}"]`);
+  const button = row.querySelector(`[data-action="${step < 0 ? "up" : "down"}"]`);
+  (button.disabled ? row.querySelector(`[data-action="${step < 0 ? "down" : "up"}"]`) : button).focus({ preventScroll: true });
+}
+
+// The older report is deliberately not started. It will be rebuilt to use these choices.
+function finishExploration() {
+  if (!ranking.isComplete()) return;
+  S.rankedCareerIds = ranking.ids();
+  markDone("professions");
+  const change = el("button", "btn-prev", "← Change my choices");
+  change.addEventListener("click", () => {
+    S.rankedCareerIds = null;
+    markActive("professions");
+    showExplorePanel("exploreChoose");
+    document.getElementById("rankHeading").focus();
+  });
+  const box = document.getElementById("exploreDone");
+  box.replaceChildren(
+    el("h3", "", "Your top five to explore"),
+    el("ol", "", ...S.rankedCareerIds.map((id) => el("li", "", careerTitle(id)))),
+    el("p", "", "These choices will help shape your future report, along with what you told us in the chat. They are a starting point, and you can change your mind at any time."),
+    el("p", "explore-next", "That is everything for now. Your report is still being prepared, and these choices are kept only until you close or reload this page."),
+    change);
+  showExplorePanel("exploreDone");
+  box.focus();
+}
+
+// Career values from stored sessions come from the AI or the database. Never trust their type.
 function careerText(p) {
   return {
     emoji:  plain(p?.e) || "📌",
@@ -1307,61 +1325,6 @@ function careerText(p) {
     desc:   plain(p?.d),
     stream: plain(p?.s) || "Any",
   };
-}
-
-function toggleProf(i, card) {
-  if (card.classList.contains("selected")) {
-    card.classList.remove("selected");
-    card.querySelector(".pc-rank-badge")?.remove();
-    S.ranked = S.ranked.filter(x => x !== i);
-    rebuildSlots();
-  } else {
-    if (S.ranked.length >= 5) return;
-    S.ranked.push(i);
-    card.classList.add("selected");
-    const badge = document.createElement("span");
-    badge.className = "pc-rank-badge";
-    badge.textContent = S.ranked.length;
-    card.appendChild(badge);
-    fillSlot(S.ranked.length, i);
-  }
-  document.getElementById("rankCount").textContent = S.ranked.length;
-  document.getElementById("btnGenerate").disabled = S.ranked.length < 5;
-}
-
-function fillSlot(rank, idx) {
-  const c = careerText(S.pool[idx]);
-  const slot = document.querySelector(`.pp-slot[data-r="${rank}"]`);
-  slot.className = "pp-slot filled";
-  slot.replaceChildren(el("span", "pps-n", `#${rank}`), el("span", "pps-e", c.emoji), el("span", "pps-l", c.title));
-  slot.onclick = () => {
-    const card = document.querySelector(`.prof-card[data-i="${idx}"]`);
-    if (card) toggleProf(idx, card);
-  };
-}
-function resetSlots() {
-  for (let r = 1; r <= 5; r++) {
-    const s = document.querySelector(`.pp-slot[data-r="${r}"]`);
-    s.className = "pp-slot";
-    s.replaceChildren(el("span", "pps-n", `#${r}`), el("span", "pps-l", "Not selected"));
-    s.onclick = null;
-  }
-}
-function rebuildSlots() {
-  resetSlots();
-  document.querySelectorAll(".prof-card").forEach(c => c.querySelector(".pc-rank-badge")?.remove());
-  S.ranked.forEach((idx, i) => {
-    fillSlot(i + 1, idx);
-    const card = document.querySelector(`.prof-card[data-i="${idx}"]`);
-    if (card) {
-      const b = document.createElement("span");
-      b.className = "pc-rank-badge";
-      b.textContent = i + 1;
-      card.appendChild(b);
-    }
-  });
-  document.getElementById("rankCount").textContent = S.ranked.length;
-  document.getElementById("btnGenerate").disabled = S.ranked.length < 5;
 }
 
 /* ═══ DASHBOARD ══════════════════════════════════════════ */
@@ -2383,6 +2346,7 @@ document.addEventListener("DOMContentLoaded",()=>{
   }
   function switchHybridToMic() {
     S.hybridInput = 'mic';
+    hideVoiceHint();
     document.getElementById('hybridCompose').classList.add('hidden');
     document.getElementById('chatMicZone').classList.remove('hidden');
     const ms = document.getElementById('micStatus');
@@ -2400,12 +2364,30 @@ document.addEventListener("DOMContentLoaded",()=>{
   document.getElementById('switchToKeyboard').addEventListener('click', switchHybridToKeyboard);
   document.getElementById('switchToMic').addEventListener('click', switchHybridToMic);
 
+  // Puts what was heard into the text box. Nothing is sent until the student presses send.
+  let reviewingVoice = false;
+  function reviewTranscript(transcript) {
+    if (S.convDone) return;
+    if (S.convMode !== 'chat') switchHybridToKeyboard();
+    const box = document.getElementById(S.convMode === 'chat' ? 'chatTA' : 'hybridTA');
+    box.value = [box.value.trim(), transcript.trim()].filter(Boolean).join(' ');
+    box.dispatchEvent(new Event('input')); // resizes the box
+    reviewingVoice = S.convMode !== 'chat';
+    document.getElementById('voiceHint').classList.remove('hidden');
+    box.focus();
+  }
+  function hideVoiceHint() {
+    reviewingVoice = false;
+    document.getElementById('voiceHint').classList.add('hidden');
+  }
+
   function sendHybridMessage() {
     const hta = document.getElementById('hybridTA');
     if (!hta) return;
     const text = hta.value.trim();
     if (interviewBusy || S.convDone) return;
     hta.value = ''; hta.style.height = 'auto';
+    if (reviewingVoice) switchHybridToMic(); // ready to speak the next answer
     submitInterviewAnswer({ selected: selectedChips(), text });
   }
 
@@ -2437,7 +2419,7 @@ document.addEventListener("DOMContentLoaded",()=>{
         if (!transcript.trim()) return;
         if (preview) preview.textContent = '';
         btn.classList.remove('listening'); listening = false;
-        submitInterviewAnswer({ selected: selectedChips(), text: transcript });
+        reviewTranscript(transcript);
       },
       () => { listening = false; btn.classList.remove('listening'); }
     );
@@ -2451,6 +2433,13 @@ document.addEventListener("DOMContentLoaded",()=>{
 
   document.getElementById("aptPrev").addEventListener("click", () => moveActivity("back"));
   document.getElementById("aptNext").addEventListener("click", () => moveActivity("next"));
+
+  document.getElementById("btnRankContinue").addEventListener("click", finishExploration);
+  document.getElementById("btnRankReset").addEventListener("click", () => {
+    ranking.reset();
+    renderRanking("Your list is empty again.");
+    document.getElementById("rankHeading").focus({ preventScroll: true });
+  });
 
   document.getElementById("btnPDF").addEventListener("click",downloadPDF);
   document.getElementById("btnRestart").addEventListener("click",()=>window.location.reload());

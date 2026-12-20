@@ -4,7 +4,7 @@
 
 import { ENGINE_VERSION } from "./vocabulary.mjs";
 import { CLUSTERS } from "./taxonomy.mjs";
-import { tidy } from "./profile.mjs";
+import { answerFingerprint, tidy } from "./profile.mjs";
 import { compareBySeed, scoreClusters } from "./score-clusters.mjs";
 import {
   AREA_LABELS, INTEREST_LABELS, MOTIVATION_LABELS, SUBJECT_LABELS,
@@ -26,7 +26,8 @@ const SCIENCE_INTERESTS = ["physical_science", "living_world", "health_care", "m
 const FACT_LABELS = { interest: INTEREST_LABELS, liking: SUBJECT_LABELS, motivation: MOTIVATION_LABELS };
 
 /**
- * sessionId must be random. Never pass a phone number, name or Firebase UID.
+ * sessionId must be random. Never pass a phone number, name or Firebase UID. It only labels
+ * the profile: the same answers always lead to the same questions and the same cards.
  *
  *   current()   the question to show, or null when the interview is finished
  *   answer({ selected, text })
@@ -69,15 +70,21 @@ export function createInterview({ sessionId = "" } = {}) {
 
   // ---- Choosing the next question ----
 
+  // Scored clusters, with ties settled by the answers so far instead of the session.
+  function rankedClusters() {
+    const p = profile();
+    return scoreClusters({ ...p, sessionId: answerFingerprint(p) });
+  }
+
   function chooseProbe() {
     const strength = (probe) => probe.interests.reduce((sum, id) => sum + Math.max(0, valueOf("interest", id)), 0);
     const qualifying = PROBES.filter((probe) => (probe.needsScienceGate
       ? scienceGate()
       : probe.interests.some((id) => valueOf("interest", id) >= CLEAR_INTEREST)));
     if (!qualifying.length) return PROBES.find((p) => p.id === "Q10-WIDE");
-    const ranked = qualifying.sort((a, b) => strength(b) - strength(a) || compareBySeed(a.id, b.id, sessionId));
+    const ranked = qualifying.sort((a, b) => strength(b) - strength(a) || compareBySeed(a.id, b.id, answerFingerprint(profile())));
     const close = ranked.filter((p) => strength(ranked[0]) - strength(p) <= 0.3);
-    const topTwo = scoreClusters(profile()).slice(0, 2).map((c) => c.clusterId);
+    const topTwo = rankedClusters().slice(0, 2).map((c) => c.clusterId);
     return close.find((p) => topTwo.every((id) => p.compares.includes(id))) ?? ranked[0];
   }
 
@@ -92,7 +99,7 @@ export function createInterview({ sessionId = "" } = {}) {
     if (answer.quality === "vague" && (last.id === "Q02" || last.id === "Q03")) return clarifyQuestion(last);
     if (!["Q05", "Q06", "Q07", "Q08", "Q09", "Q11"].includes(last.id) && !last.id.startsWith("Q10")) return null;
 
-    const ranked = scoreClusters(profile());
+    const ranked = rankedClusters();
     const open = state.contradictions.find((c) => c.status === "open"
       && (c.clusterId || ranked.slice(0, 3).some((r) => c.trait in CLUSTERS[r.clusterId].weights.interest)));
     if (open && !done("FU-CONTRA")) return contradictionQuestion(open.trait);
@@ -269,7 +276,7 @@ export function createInterview({ sessionId = "" } = {}) {
       const confidence = valueOf("confidence", trait);
       subjects[trait] = { liking, confidence, affinity: tidy(0.7 * liking + 0.3 * confidence), evidenceIds: found.map((e) => e.id) };
     }
-    const aspiration = (source) => (clusterId) => ({ careerId: null, label: AREA_LABELS[clusterId], source, evidenceIds: [] });
+    const aspiration = (source) => (clusterId) => ({ careerId: null, clusterId, label: AREA_LABELS[clusterId], source, evidenceIds: [] });
     return {
       schemaVersion: "1.0",
       engineVersion: ENGINE_VERSION,
@@ -287,6 +294,9 @@ export function createInterview({ sessionId = "" } = {}) {
       constraints: { avoidConditions: [...state.conditions] },
       contradictions: state.contradictions.map(({ trait, evidenceIds, status }) => ({ traitIds: [trait], evidenceIds, status })),
       evidence: state.evidence.map(({ sign, ...e }) => e),
+      // Which options were tapped, as IDs. An answer without one records only how it was read.
+      answerIds: state.answers.flatMap((a) => (a.options.length
+        ? a.options.map((o) => `${a.questionId}.${o.part}.${o.id}`) : [`${a.questionId}.${a.quality}`])).sort(),
       aptitude: { status: "not_started", formVersion: null, domains: {} },
     };
   }
@@ -331,7 +341,7 @@ export function createInterview({ sessionId = "" } = {}) {
       const p = profile();
       return {
         profile: p,
-        ruledOut: { clusterIds: [...state.avoid], careerIds: [] },
+        ruledOut: { clusterIds: [...state.avoid], careerIds: [], science: rejectsScienceOverall() },
         summary: summarise(p, { answers: state.answers, outlook: state.outlook, avoid: [...state.avoid], contradictions: state.contradictions, hasFamilyView: state.family.length > 0 }),
       };
     },

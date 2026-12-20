@@ -26,9 +26,19 @@ This is a convenience switch, not a security control: it grants no Firebase iden
 
 ### Limits of local testing
 
-The discovery conversation and the reasoning activity work fully offline. A test student never reaches Gemini: the conversation uses a mock adapter, and `gemini()` refuses to run. For every student, the journey currently ends after the reasoning activity. The older Gemini career cards and report are still in the code but are no longer started.
+The discovery conversation and the reasoning activity work fully offline. A test student never reaches Gemini: the conversation uses a mock adapter, and `gemini()` refuses to run. For every student, the journey currently ends after they rank five career cards. The older Gemini report is still in the code but is no longer started.
 
 The page still loads the Firebase SDK and other assets from the internet.
+
+### Voice is not ready for students
+
+Typed chat is the default. Voice is optional and never starts by itself. When a student records an answer, the text appears in the message box, and nothing is sent until they check it and press send. The text is never sent to Gemini.
+
+**Voice is still a launch blocker.** The recording itself goes to Google through `/api/stt`, and spoken questions use `/api/tts`. Both endpoints accept requests from anyone and have no rate limit (F-02), so they could be misused at your cost. Do not offer voice to students until both need a valid sign-in and have limits.
+
+### Same answers, same cards
+
+Career cards contain no randomness. Ties, variety cards and display order are settled by `answerFingerprint()` in `profile.mjs`, which is built only from sorted engine IDs for the student's answers. The random session ID only labels a profile. Two students who give exactly the same answers, including "Not sure yet" to everything, see the same cards.
 
 ### The conversation code
 
@@ -37,6 +47,8 @@ The page still loads the Firebase SDK and other assets from the internet.
 - `public/script.js` only draws the interview. Live students currently see the engine's own wording, because the server adapter is a placeholder until an authenticated endpoint exists (F-02).
 
 The reasoning activity's questions are in `public/engine/aptitude-items.mjs`, and its scoring is in `aptitude.mjs`. If you change a question, update `APTITUDE_CONTENT_REVIEW.md` as well. A test compares them.
+
+The career cards are chosen in `select-cards.mjs`, worded in `exploration.mjs`, and described in `career-content.mjs`. That content is an unreviewed draft.
 
 Run all tests with `npm test`.
 

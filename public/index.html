@@ -225,6 +225,7 @@
              ║  HYBRID KEYBOARD — text bar with mic    ║
              ║  toggle (used inside Hybrid mode only)  ║
              ╚══════════════════════════════════════════╝ -->
+        <p class="voice-hint hidden" id="voiceHint" role="status">This is what I heard. Check it, change anything you like, then press send.</p>
         <div class="chat-compose hidden" id="hybridCompose">
           <textarea id="hybridTA" class="chat-ta" placeholder="Type your response…" rows="1"></textarea>
           <div class="compose-btns">
@@ -291,28 +292,30 @@
       <div class="apt-feedback hidden" id="aptFeedback" tabindex="-1"></div>
     </section>
 
-    <!-- ── SECTION 03: PROFESSIONS ── -->
+    <!-- ── SECTION 03: CAREER EXPLORATION ── -->
     <section id="sec-professions" class="section hidden-section">
-      <div class="sec-divider">MODULE 03 — CAREER MAPPING</div>
+      <div class="sec-divider">MODULE 03 — CAREER EXPLORATION</div>
       <div class="sec-head">
         <div class="sec-badge">MODULE 03</div>
-        <h2 class="sec-title">Career Preference Map</h2>
-        <p class="sec-desc">Click to select your top 5 careers. Click again to remove. Rank them in order of preference.</p>
+        <h2 class="sec-title">Careers to Explore</h2>
+        <p class="sec-desc">Read the cards, then choose five you would like to know more about and put them in order.</p>
       </div>
-      <div class="prof-layout">
-        <div class="prof-grid" id="profGrid"></div>
-        <div class="prof-panel" id="profRank">
-          <div class="pp-head"><span>YOUR RANKING</span><span class="pp-count"><span id="rankCount">0</span>/5</span></div>
-          <ol class="pp-list" id="prList">
-            <li class="pp-slot" data-r="1"><span class="pps-n">#1</span><span class="pps-l">Not selected</span></li>
-            <li class="pp-slot" data-r="2"><span class="pps-n">#2</span><span class="pps-l">Not selected</span></li>
-            <li class="pp-slot" data-r="3"><span class="pps-n">#3</span><span class="pps-l">Not selected</span></li>
-            <li class="pp-slot" data-r="4"><span class="pps-n">#4</span><span class="pps-l">Not selected</span></li>
-            <li class="pp-slot" data-r="5"><span class="pps-n">#5</span><span class="pps-l">Not selected</span></li>
-          </ol>
-          <button class="btn-submit" id="btnGenerate" disabled>SUBMIT &amp; GENERATE REPORT →</button>
+      <div class="explore-message hidden" id="exploreProblem" role="alert"></div>
+      <div class="hidden" id="exploreChoose">
+        <div class="explore-intro" id="exploreIntro"></div>
+        <div class="explore-layout">
+          <div class="explore-grid" id="exploreGrid"></div>
+          <div class="rank-panel">
+            <h3 id="rankHeading" tabindex="-1">Your top five</h3>
+            <p class="rank-count" id="rankCount"></p>
+            <ol class="rank-list" id="rankList"></ol>
+            <p class="rank-status" id="rankStatus" role="status"></p>
+            <button class="btn-next" id="btnRankContinue" disabled>Continue</button>
+            <button class="btn-prev" id="btnRankReset" disabled>Clear my list</button>
+          </div>
         </div>
       </div>
+      <div class="explore-message hidden" id="exploreDone" tabindex="-1"></div>
     </section>
 
     <div class="canvas-end"></div>

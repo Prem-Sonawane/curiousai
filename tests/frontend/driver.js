@@ -177,15 +177,69 @@ async function run() {
 
     const feedback = $("aptFeedback").textContent;
     check(visible("aptFeedback") && !visible("questionBlock") && !visible("aptNav"), "feedback not shown");
-    check(feedback.includes("does not decide anything") && feedback.includes("still being prepared"), "feedback text");
+    check(feedback.includes("does not decide anything") && $("btnExplore"), "feedback text");
     check(!/\d|PCM|PCB|stream|engineer|doctor/i.test(feedback), `feedback reveals too much: ${feedback}`);
     const { aptitude, interests } = S.careerProfile;
     check(aptitude.status === "complete" && aptitude.domains.quantitative.attempted === 4 && aptitude.domains.logical.confidence === "limited", "results not in the profile");
     check(interests.visual_design.value === 1, "interview evidence lost");
     await wait(700);
-    check($("sec-professions").classList.contains("hidden-section") && !$("profGrid").children.length, "career cards were revealed");
+    check($("sec-professions").classList.contains("hidden-section") && !$("exploreGrid").children.length, "cards appeared before the student asked");
     $("aptNext").click(); $("aptPrev").click(); // ignored after finishing
     check(visible("aptFeedback"), "activity reopened");
+
+    // ---- Career cards and ranking ----
+    $("btnExplore").click();
+    const cards = () => [...document.querySelectorAll(".explore-card")];
+    const ranked = () => [...document.querySelectorAll("#rankList .rank-row:not(.rank-row--empty) .rank-title")].map((n) => n.textContent);
+    const titles = cards().map((c) => c.querySelector("h3").textContent);
+    const add = (i) => cards()[i].querySelector(".explore-pick").click();
+    const press = (row, action) => document.querySelectorAll("#rankList .rank-row")[row].querySelector(`[data-action="${action}"]`).click();
+    check(!$("sec-professions").classList.contains("hidden-section") && titles.length === 8 && new Set(titles).size === 8, `cards: ${titles}`);
+    check(titles.some((t) => /designer|artist/i.test(t)), "a design student should see design careers");
+    for (const c of cards()) {
+      check(/A career to explore|Something different to explore/.test(c.textContent) && c.textContent.includes("Useful skills to explore")
+        && c.textContent.includes("What you could explore after Class 10") && c.querySelectorAll("ul")[0].children.length >= 2, `card content: ${c.textContent}`);
+      check(!/PCM|PCB|stream|perfect|\d ?%|I love drawing/i.test(c.textContent), `card text: ${c.textContent}`);
+    }
+    check($("btnRankContinue").disabled && $("btnRankReset").disabled, "buttons before choosing");
+    [0, 1, 2, 3].forEach(add);
+    check($("btnRankContinue").disabled && $("rankCount").textContent === "4 of 5 chosen", "four is not enough");
+    add(4);
+    check(!$("btnRankContinue").disabled && ranked().join() === titles.slice(0, 5).join(), "five chosen");
+    add(5);
+    check(ranked().length === 5 && $("rankStatus").textContent.includes("already have five"), "sixth card accepted");
+    check(cards()[5].querySelector(".explore-pick").textContent.startsWith("You have five"), "the card itself should say the list is full");
+    press(1, "up");
+    check(ranked()[0] === titles[1] && document.activeElement.dataset.action === "down", "move up and keep focus");
+    press(0, "down"); press(4, "remove");
+    check(ranked().join() === titles.slice(0, 4).join() && $("btnRankContinue").disabled, "move down and remove");
+    check(cards()[4].querySelector(".explore-pick").getAttribute("aria-pressed") === "false" && cards()[0].classList.contains("selected"), "card state");
+    $("btnRankReset").click();
+    check(ranked().length === 0 && !document.querySelector(".explore-card.selected"), "reset");
+    [7, 6, 5, 4, 3].forEach(add);
+    $("btnRankContinue").click();
+    const done = $("exploreDone").textContent;
+    check(visible("exploreDone") && !visible("exploreChoose") && done.includes("help shape your future report"), "completion screen");
+    check([...$("exploreDone").querySelectorAll("li")].map((n) => n.textContent).join() === [7, 6, 5, 4, 3].map((i) => titles[i]).join(), "ranked order on completion");
+    check(S.rankedCareerIds.length === 5 && !visible("dashboard") && !S.generatingReport, "old report started");
+    $("exploreDone").querySelector("button").click();
+    check(visible("exploreChoose") && ranked().length === 5, "choices lost when going back");
+
+    // ---- When something goes wrong ----
+    const { buildExploration } = interviewEngine;
+    interviewEngine.buildExploration = () => { throw new Error("broken"); };
+    startExploration();
+    check(visible("exploreProblem") && !visible("exploreChoose") && $("exploreProblem").textContent.includes("Your answers are still here"), "error message");
+    interviewEngine.buildExploration = buildExploration;
+    $("exploreProblem").querySelector("button").click();
+    check(visible("exploreChoose") && cards().length === 8, "retry after an error");
+    const before = S.ruledOut;
+    S.ruledOut = { clusterIds: ["engineering", "tech_data", "natural_sci", "health", "design", "media", "business", "finance", "humanities", "law_policy"], careerIds: [], science: false };
+    startExploration();
+    check($("exploreProblem").textContent.includes("not enough careers"), "too many areas avoided");
+    $("exploreProblem").querySelector("button").click();
+    check(visible("exploreChoose") && cards().length === 8, "including avoided areas again");
+    S.ruledOut = before;
     check(networkLog.length === 0, `network used in local test mode: ${networkLog}`);
     const blocked = await gemini([{ role: "user", content: "x" }]).catch((e) => e.message);
     check(blocked === "AI is turned off in local test mode." && networkLog.length === 0, "local test mode can reach the AI");
@@ -248,14 +302,74 @@ async function run() {
       return $("chatFeed");
     });
   }
-  await surface("chat: voice transcript", async (v) => {
-    $("cmtHybrid").click(); await startConversation(); clearChat();
+  // Runs the real transcription code against a fake speech endpoint.
+  let heard = "";
+  const startRecording = VOICE.start;
+  const pageFetch = globalThis.fetch;
+  const speakAnswer = async (text) => {
+    heard = text;
     VOICE._ttsPlaying = false; $("micBtn").disabled = false;
-    VOICE.start = (done) => { setTimeout(() => done(v)); return true; };
     $("micBtn").click();
+    await until(() => visible("voiceHint"), "transcript for review");
+  };
+  VOICE.start = (done) => { VOICE._stt(new Blob(["sound"]), "audio/webm").then(done); return true; };
+  globalThis.fetch = async (url) => {
+    networkLog.push(String(url));
+    return new Response(JSON.stringify({ results: [{ alternatives: [{ transcript: heard }] }] }));
+  };
+
+  await surface("chat: voice transcript, sent after review", async (v) => {
+    $("cmtHybrid").click(); await startConversation(); clearChat();
+    await speakAnswer(v);
+    check($("hybridTA").value === v && !$("chatFeed").children.length, "transcript was sent without review");
+    $("hybridSendBtn").click();
     await atQuestion("Q02");
     return $("chatFeed");
   });
+
+  await record("voice: the student can correct the text, and Gemini is never called", async () => {
+    let geminiCalls = 0;
+    stubGemini(async () => { geminiCalls++; return "changed by AI"; });
+    $("cmtChat").click(); $("cmtHybrid").click();
+    await startConversation(); clearChat(); networkLog.length = 0;
+    await speakAnswer("I love craw ing logos");
+    check(visible("hybridCompose") && !visible("chatMicZone") && document.activeElement === $("hybridTA"), "text box not ready for editing");
+    await wait(50);
+    check(interview.current().id === "Q01" && interview.answers().length === 0, "the answer was used before sending");
+    $("hybridTA").value = "I love drawing logos";
+    $("hybridSendBtn").click(); await atQuestion("Q02");
+    check($("chatFeed").textContent.includes("I love drawing logos") && !$("chatFeed").textContent.includes("craw ing"), "the corrected text was not used");
+    check(interview.result().profile.interests.visual_design?.value === 0.5, "the corrected text was not understood");
+    check(!visible("voiceHint") && visible("chatMicZone"), "voice mode should be ready for the next answer");
+
+    await speakAnswer("second answer"); // a second recording adds to the text
+    check($("hybridTA").value === "second answer", "leftover text in the box");
+    await speakAnswer2();
+    check($("hybridTA").value === "second answer and more", `added text: ${$("hybridTA").value}`);
+    $("hybridTA").value = "";
+    check(geminiCalls === 0, `Gemini called ${geminiCalls} times`);
+    check(networkLog.length === 3 && networkLog.every((url) => url === "/api/stt"), `requests: ${networkLog}`);
+    check(!S.history.some((m) => /craw|logos|second/.test(m.content)), "spoken words kept for later AI stages");
+  });
+  async function speakAnswer2() {
+    heard = "and more";
+    $("switchToMic").click();
+    VOICE._ttsPlaying = false; $("micBtn").disabled = false; $("micBtn").click();
+    await until(() => $("hybridTA").value.includes("and more"), "second recording");
+  }
+
+  await record("voice: a transcript that arrives after switching to chat goes to the chat box", async () => {
+    $("cmtHybrid").click(); await startConversation(); clearChat();
+    heard = "late answer"; $("switchToMic").click(); $("micBtn").disabled = false; $("micBtn").click();
+    $("cmtChat").click();
+    await until(() => $("chatTA").value === "late answer", "late transcript");
+    check(!$("chatFeed").children.length, "sent by itself");
+    $("sendBtn").click(); await atQuestion("Q02");
+    check(!visible("voiceHint") && $("chatTA").value === "", "chat box not cleared");
+  });
+  VOICE.start = startRecording;
+  globalThis.fetch = pageFetch;
+  networkLog.length = 0;
   $("cmtChat").click();
   await surface("chat: AI text and error text", (v) => {
     clearChat(); addAIMsg(v); $("chatFeed").appendChild(chatErrorBubble(v)); return $("chatFeed");
@@ -274,27 +388,14 @@ async function run() {
   }, { times: 5 });
 
   S.history = []; S.scores = { ...NUMBERS };
-  await surface("career cards", async (v) => {
-    stubGemini(async () => JSON.stringify(pool(v)));
-    await initProfessions();
-    return $("profGrid");
-  }, { times: 40 });
-  await surface("ranked career slots", async (v) => {
-    stubGemini(async () => JSON.stringify(pool(v)));
-    await initProfessions();
-    document.querySelectorAll(".prof-card")[3].click();
-    return document.querySelector('.pp-slot[data-r="1"]');
-  }, { times: 2 });
-  await record("career handlers", () => {
-    document.querySelectorAll(".prof-card")[5].click();
-    check(S.ranked.join() === "3,5", "select careers");
-    document.querySelector('.pp-slot[data-r="1"]').click();
-    check(S.ranked.join() === "5", "remove from slot");
-    check(document.querySelectorAll(".pc-rank-badge").length === 1, "rank badge");
-    [0, 1, 2, 3].forEach((i) => document.querySelectorAll(".prof-card")[i].click());
-    check(!$("btnGenerate").disabled, "generate enabled after five");
-  });
-  await surface("career error", async (v) => { failing(v); await initProfessions(); return $("profGrid"); });
+  await surface("career cards and ranking", (v) => {
+    const card = (n) => ({ id: `c${n}`, title: v, area: v, label: v, reasonsTitle: v, reasons: [v, v], description: v, skills: [v], next: [v], note: v });
+    exploration = { mode: "x", intro: [], cards: [card(1), card(2)] };
+    ranking = interviewEngine.createRanking(["c1", "c2"]);
+    $("exploreGrid").replaceChildren(...exploration.cards.map(careerCard));
+    pickCareer("c1");
+    return $("exploreChoose");
+  }, { times: 2 * 10 + 2 }); // ten places on each card, the ranked title and the status line
 
   // ---- Report ----
   S.ranked = [0, 1]; S.pool = pool("x");
@@ -483,6 +584,7 @@ async function run() {
 }
 
 // Reports what finished if something hangs, instead of leaving the test to time out.
+const sendReport = globalThis.fetch; // kept, because some checks replace fetch
 const deadline = new Promise((resolve) => setTimeout(() => { failures.push(`stuck after: ${results.at(-1)}`); resolve(); }, 25_000));
 addEventListener("load", () => Promise.race([run(), deadline]).catch((e) => failures.push(String(e.stack || e)))
-  .then(() => fetch("/result", { method: "POST", body: JSON.stringify({ results, failures, xss: globalThis.xss ?? null }) })));
+  .then(() => sendReport("/result", { method: "POST", body: JSON.stringify({ results, failures, xss: globalThis.xss ?? null }) })));

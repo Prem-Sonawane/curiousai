@@ -249,7 +249,7 @@ test("no possible result can name a stream or a career match without interview e
   for (const results of everyResult()) {
     for (const p of profiles) assert.equal(scoreStreams(addAptitude(p, results)).streamOutcome.type, "still_exploring");
   }
-  assert.equal(selectCards(addAptitude(build(), allOf("right"))).mode, "starter");
+  assert.equal(selectCards(addAptitude(build(), allOf("right"))).mode, "exploring");
 });
 
 test("aptitude is at most 10% of a cluster: +5 or -2.5 points, for every profile", () => {

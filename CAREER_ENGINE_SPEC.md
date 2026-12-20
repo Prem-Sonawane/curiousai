@@ -121,6 +121,7 @@ interface StudentCareerProfile {
     status: "open" | "resolved" | "accepted_as_mixed";
   }[];
   evidence: Evidence[];
+  answerIds: string[];                   // sorted option IDs, e.g. "Q02.try.computing"
   aptitude: {
     status: "not_started" | "partial" | "complete" | "skipped";
     formVersion: string | null;
@@ -380,6 +381,7 @@ The code in `public/engine/questions.mjs` is the source of truth for wording. It
 - Q09 covers areas of work the student is curious about and how clear their plans are. Q11 covers areas and conditions to avoid. It **no longer asks about cost, earning soon, family or support needs**, so route advice cannot use those yet.
 - Only exact words from a fixed list are read from typed answers. Gemini extraction (7.3) is still to come.
 - The adapter in 7.4 receives only engine labels, never typed words. The code picks the follow-up, so Gemini never chooses between questions.
+- A voice answer is shown as text for the student to correct before sending. It is never sent to an AI. Voice stays a launch blocker until `/api/stt` and `/api/tts` are authenticated and rate-limited (F-02).
 - There is no "finish for now" button, and progress is lost if the page is reloaded (F-08).
 
 ---
@@ -563,29 +565,33 @@ Confidence describes the **amount of evidence**, not the chance of success. Use 
 | `early` | "A first hint, worth a small try" | Fit ≥ 55, evidence from at least 1 interview question. Aptitude alone does not count |
 | none | Not shown as a match | Anything else |
 
-### 5.5 Five exploration cards
+### 5.5 Eight exploration cards
 
-| Card | Choice | Label |
-|---|---|---|
-| 1 | Best career in the top cluster | Close match |
-| 2 | Best career in the second cluster | Close match |
-| 3 | A career in the top cluster with a **different route** from card 1 | Another way in |
-| 4 | Highest-scoring unused neighbour of the top cluster | Nearby |
-| 5 | Highest-scoring cluster that is neither used nor a neighbour of the top cluster | Something different |
+The student sees eight cards and ranks five of them.
 
-Within a cluster, careers are ordered by how well their tags match the student's work style and motivations, then by the route preferences from Q11.
+| Card | Choice |
+|---|---|
+| 1, 2 | Best career in the top cluster, then in the second |
+| 3 | Another career in the top cluster, with a **different route** if possible |
+| 4, 5 | Best career in the third cluster, then another in the second |
+| 6 | An area the student was curious about, or a neighbour of the top cluster |
+| 7 | Another career in the third cluster, or the best in the fourth |
+| 8 | An unused area, for contrast |
 
-**Rules checked after selection**
+If a slot has no suitable career, the next best unused area fills it. Second cards are only for clusters labelled `moderate` or `strong`. Within a cluster, careers are ordered by how well their tags match the student's work style and motivations. The screen shows the cards in a mixed but repeatable order, so the first does not look like the best.
 
-- Four different clusters, always. Cards 1 and 3 are the only pair that may share one.
-- No more than 3 cards that need the same stream.
-- At least 1 card has a practical, diploma or shorter route.
-- No more than 2 cards depend on a highly competitive national entrance exam.
-- Never show a career the student ruled out. A career the student named is always discussed, even if its fit is low.
-- A card with no confidence label is labelled "something different", never "match".
-- If a rule fails, replace the lowest card that breaks it and check again.
+**Rules for every set**
 
-**Little or no evidence.** If no cluster reaches the `early` label, use a **starter set**: five cards from five different fields, rotated between sessions. Ties must never be settled by table order. In the prototype, an empty profile ranked engineering first simply because it was the first row.
+- Exactly 8 cards, at most 2 from one cluster, so at least 4 clusters.
+- **The interview alone decides which clusters count.** Aptitude can only reorder them.
+- **Science careers need Science evidence.** This covers the engineering, health and natural science clusters, and careers linked only to PCM or PCB. The student must have shown a related interest, liked a related subject or said they were curious, and must not dislike the subject it rests on. A student who rejects Science sees none.
+- Areas the student wants to avoid never appear. If that leaves fewer than 8, the student is told and can choose to include them.
+- Working conditions the student wants to avoid are passed over. In a strong area with no alternative, one card may appear with a note.
+- At most 4 cards linked to the same stream, and at least 1 practical or diploma route.
+- A card with no confidence label is marked "something different" and does not claim to suit the student.
+- Not built yet: a limit on careers that depend on national entrance exams. The catalogue does not hold that information.
+
+**Little or no evidence.** If no cluster reaches `moderate`, the set is `exploring`: one card from as many different areas as possible. A fingerprint of the student's answers decides which, so the same answers always give the same cards. Ties must never be settled by table order. In the prototype, an empty profile ranked engineering first simply because it was the first row.
 
 ---
 

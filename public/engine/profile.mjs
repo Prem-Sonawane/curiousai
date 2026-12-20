@@ -10,11 +10,12 @@ import {
   INTERESTS, SUBJECTS, WORK_STYLES, MOTIVATIONS, APTITUDES, AVOID_CONDITIONS,
 } from "./vocabulary.mjs";
 import { CAREER_BY_ID } from "./careers.mjs";
+import { CLUSTER_IDS } from "./taxonomy.mjs";
 
 const PROFILE_FIELDS = [
   "schemaVersion", "engineVersion", "sessionId", "language", "interviewStatus", "interests",
   "subjects", "observedStrengths", "workStyle", "motivations", "exposure", "statedAspirations",
-  "lifestyle", "constraints", "contradictions", "evidence", "aptitude", "clusterScores",
+  "lifestyle", "constraints", "contradictions", "evidence", "answerIds", "aptitude", "clusterScores",
   "streamScores", "streamOutcome",
 ];
 
@@ -39,6 +40,23 @@ export const MIN_APTITUDE_ANSWERS = 3;
 /** A domain's scoring value, or undefined when there is too little evidence. */
 export function aptitudeValue({ correct, attempted }) {
   return attempted >= MIN_APTITUDE_ANSWERS ? APTITUDE_VALUES[correct] : undefined;
+}
+
+const SAFE_ID = /^[A-Za-z0-9_.-]{1,60}$/;
+
+/**
+ * A stable fingerprint of what the student answered, used to settle ties. The same answers
+ * always give the same text, whatever the session, name, date or order of the records.
+ * It holds engine IDs only: anything that is not a known kind of ID is left out.
+ * Reasoning results are left out too, so they cannot reshuffle the cards.
+ */
+export function answerFingerprint(profile) {
+  const source = object(profile);
+  const evidence = array(source.evidence).map(object)
+    .filter((e) => e.kind !== "aptitude" && e.questionId !== "APT" && QUESTION_ID.test(e.questionId) && ALL_TRAITS.has(e.traitId) && isSigned(e.contribution))
+    .map((e) => `${e.questionId}:${e.traitId}:${tidy(e.contribution)}`);
+  const answers = array(source.answerIds).filter((id) => typeof id === "string" && SAFE_ID.test(id));
+  return [...new Set([...evidence, ...answers])].sort().join("|");
 }
 
 /**
@@ -136,6 +154,10 @@ export function toEngineInput(profile) {
     namedCareerIds: [...new Set(array(source.statedAspirations)
       .filter((a) => isObject(a) && a.source !== "family_expectation" && CAREER_BY_ID.has(a.careerId))
       .map((a) => a.careerId))],
+    // Areas the student chose themselves. They widen the cards but never change a score.
+    curiousClusterIds: [...new Set(array(source.statedAspirations)
+      .filter((a) => isObject(a) && a.source === "own_choice" && CLUSTER_IDS.includes(a.clusterId))
+      .map((a) => a.clusterId))],
     ignored,
   };
 }

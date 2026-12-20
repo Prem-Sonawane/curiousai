@@ -27,6 +27,21 @@ test("inline CSS never contains data", () => {
   assert.deepEqual(colours, ['"var(--txt3)"', '"var(--red)"']);
 });
 
+test("no voice code can reach Gemini", () => {
+  const code = read("script.js");
+  // gemini() is the only function that knows the endpoint, and only the old report calls it.
+  assert.equal([...code.matchAll(/GEMINI_URL/g)].length, 2, "the setting and its one use inside gemini()");
+  assert.equal([...code.matchAll(/["'`]\/api\/gemini/g)].length, 1);
+  const calls = [...code.matchAll(/(?<!function )\bgemini\(/g)];
+  const callers = calls.map((call) => [...code.slice(0, call.index).matchAll(/^(?:async )?function (\w+)|^const (\w+) = \{/gm)].at(-1)).map((m) => m[1] ?? m[2]);
+  assert.deepEqual(callers, ["generateReport"]);
+
+  const voice = code.slice(code.indexOf("const VOICE = {"), code.indexOf("\n};", code.indexOf("const VOICE = {")));
+  assert.doesNotMatch(voice, /gemini|correct(ed|or)/i);
+  assert.deepEqual([...voice.matchAll(/fetch\(([^,]+),/g)].map((m) => m[1]), ["CONFIG.STT_URL", "CONFIG.TTS_URL"]);
+  assert.doesNotMatch(voice, /console\.\w+\([^)]*transcript/i, "transcripts must not be logged");
+});
+
 test("index.html has no inline event handlers or javascript: links", () => {
   const html = read("index.html").replace(/<!--[\s\S]*?-->/g, "");
   assert.doesNotMatch(html, /<[^>]+\son[a-z]+\s*=/i);
