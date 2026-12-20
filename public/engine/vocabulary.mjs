@@ -25,7 +25,7 @@ export const MOTIVATIONS = ids(
 );
 
 export const APTITUDES = ids(
-  "quantitative", "logical", "verbal", "data", "scientific", "spatial",
+  "quantitative", "logical", "verbal", "spatial", "scientific", "practical",
 );
 
 export const STREAMS = ids("PCM", "PCB", "COMMERCE", "ARTS");

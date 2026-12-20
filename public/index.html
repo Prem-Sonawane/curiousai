@@ -117,7 +117,7 @@
       </div>
       <div class="sb-step locked" id="nav-aptitude">
         <div class="sbt"><div class="sbd"></div><div class="sbl"></div></div>
-        <div class="sbi"><span class="sbn">02</span><span class="sbs-label">Aptitude</span><span class="sbs-status" id="status-aptitude">Locked</span></div>
+        <div class="sbi"><span class="sbn">02</span><span class="sbs-label">Reasoning</span><span class="sbs-status" id="status-aptitude">Locked</span></div>
       </div>
       <div class="sb-step locked" id="nav-professions">
         <div class="sbt"><div class="sbd"></div><div class="sbl"></div></div>
@@ -265,38 +265,30 @@
 
       </div><!-- /chat-box -->
       <div class="done-banner hidden" id="convDoneBanner">
-        <div class="db-left"><div class="db-check">✓</div><div><p class="db-title">Conversation Complete</p><p class="db-sub">Aptitude test begins below ↓</p></div></div>
+        <div class="db-left"><div class="db-check">✓</div><div><p class="db-title">Conversation Complete</p><p class="db-sub">A short reasoning activity is next ↓</p></div></div>
       </div>
     </section>
 
-    <!-- ── SECTION 02: APTITUDE ── -->
+    <!-- ── SECTION 02: REASONING ACTIVITY (ids keep the older "aptitude" name) ── -->
     <section id="sec-aptitude" class="section hidden-section">
-      <div class="sec-divider">MODULE 02 — APTITUDE ASSESSMENT</div>
+      <div class="sec-divider">MODULE 02 — REASONING ACTIVITY</div>
       <div class="sec-head">
         <div class="sec-badge">MODULE 02</div>
-        <h2 class="sec-title">Aptitude Assessment</h2>
-        <p class="sec-desc">15 questions across 5 domains. 25-minute time limit. Choose the best answer for each.</p>
+        <h2 class="sec-title">Career Reasoning Activity</h2>
+        <p class="sec-desc">This is not an exam. There are no pass or fail results. It helps us understand which kinds of problems you may enjoy. Take your time, skip anything you like, and go back whenever you want.</p>
       </div>
-      <div class="apt-bar">
-        <div class="apt-timer-wrap">
-          <div class="apt-ring"><svg viewBox="0 0 52 52"><circle class="ring-bg" cx="26" cy="26" r="22"/><circle class="ring-fg" id="timerRingFill" cx="26" cy="26" r="22"/></svg></div>
-          <div class="apt-timer-info"><span class="ati-l">TIME LEFT</span><span class="ati-v" id="timerValue">25:00</span></div>
-        </div>
-        <div class="apt-prog-info"><span class="api-l">PROGRESS</span><span class="api-v" id="aptProgressValue">0 / 10</span></div>
-      </div>
-      <div class="apt-dots" id="aptDotsRow"></div>
+      <div class="apt-dots" id="aptProgress"><div class="apt-dots-row" id="aptDotsRow" aria-hidden="true"></div></div>
       <div class="q-card" id="questionBlock">
-        <div class="q-top"><span class="q-cat" id="qbCat">—</span><span class="q-num" id="qbNum">01 / 15</span></div>
-        <p class="q-text" id="qbText">Loading…</p>
+        <div class="q-top"><span class="q-cat" id="qbCat">—</span><span class="q-num" id="qbNum" aria-live="polite"></span></div>
+        <p class="q-text" id="qbText" tabindex="-1">Loading…</p>
+        <div class="q-figure" id="qbFigure"></div>
         <div class="q-opts" id="qbOptions"></div>
       </div>
-      <div class="apt-nav">
-        <button class="btn-prev" id="aptPrev" disabled>← Prev</button>
-        <button class="btn-next" id="aptNext">Next →</button>
+      <div class="apt-nav" id="aptNav">
+        <button class="btn-prev" id="aptPrev" disabled>← Back</button>
+        <button class="btn-next" id="aptNext">Skip →</button>
       </div>
-      <div class="done-banner hidden" id="aptDoneBanner">
-        <div class="db-left"><div class="db-check">✓</div><div><p class="db-title">Assessment Complete</p><p class="db-sub">Career preference mapping begins below ↓</p></div></div>
-      </div>
+      <div class="apt-feedback hidden" id="aptFeedback" tabindex="-1"></div>
     </section>
 
     <!-- ── SECTION 03: PROFESSIONS ── -->

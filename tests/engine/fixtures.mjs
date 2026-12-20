@@ -42,8 +42,8 @@ export function build({ interests = {}, subjects = {}, styles = {}, motives = {}
   return { ...profile, ...rest };
 }
 
-export const apt = (quantitative, logical, verbal, data, scientific, spatial) =>
-  ({ quantitative, logical, verbal, data, scientific, spatial });
+export const apt = (quantitative, logical, verbal, practical, scientific, spatial) =>
+  ({ quantitative, logical, verbal, practical, scientific, spatial });
 
 const both = { Q01: 0.5, Q02: 0.5 };
 const tap = { Q02: 0.5 };

@@ -675,23 +675,22 @@ p, h1, h2, h3, h4, h5, li, span { word-wrap: break-word; overflow-wrap: break-wo
 /* ════════════════════════════════════════════════════════════
    APTITUDE
 ════════════════════════════════════════════════════════════ */
-.apt-bar        { display: flex; align-items: center; gap: 36px; background: var(--surface); border: 1px solid var(--bdr2); border-radius: 10px; padding: 18px 24px; margin-bottom: 24px; }
-.apt-timer-wrap { display: flex; align-items: center; gap: 14px; }
-.apt-ring       { width: 44px; height: 44px; position: relative; }
-.apt-ring svg   { width: 100%; height: 100%; transform: rotate(-90deg); }
-.ring-bg { fill: none; stroke: var(--bdr2); stroke-width: 3; }
-.ring-fg { fill: none; stroke: var(--gold); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 138; stroke-dashoffset: 0; transition: stroke-dashoffset 1s linear, stroke .3s; }
-.apt-timer-info { display: flex; flex-direction: column; gap: 1px; }
-.ati-l { font-family: var(--mono); font-size: .65rem; letter-spacing: .12em; color: var(--txt2); font-weight: 500; }
-.ati-v { font-family: var(--display); font-size: 1.1rem; font-weight: 800; color: var(--gold); }
-.apt-prog-info  { display: flex; flex-direction: column; gap: 1px; }
-.api-l { font-family: var(--mono); font-size: .65rem; letter-spacing: .12em; color: var(--txt2); font-weight: 500; }
-.api-v { font-family: var(--display); font-size: 1.1rem; font-weight: 800; color: var(--txt); }
-.apt-dots        { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 24px; }
-.apt-dot         { width: 10px; height: 10px; border-radius: 50%; background: var(--bdr2); cursor: pointer; }
-.apt-dot.done    { background: var(--gold); }
-.apt-dot.current { background: var(--gold); box-shadow: 0 0 0 3px var(--goldD); }
-.apt-dot:hover   { background: var(--bdr3); }
+.apt-dots        { margin-bottom: 24px; }
+.apt-dots-row    { display: flex; gap: 6px; flex-wrap: wrap; }
+.apt-dot         { width: 10px; height: 10px; border-radius: 50%; background: var(--bdr2); }
+.apt-dot--answered { background: var(--gold); }
+.apt-dot--skipped  { background: none; border: 2px solid var(--bdr3); }
+.apt-dot.current   { box-shadow: 0 0 0 3px var(--goldL); }
+.q-figure:empty    { display: none; }
+.q-figure          { margin: -12px 0 28px; }
+.fig-grid          { display: grid; grid-template-columns: repeat(3, 26px); gap: 3px; margin-bottom: 8px; }
+.fig-cell          { width: 26px; height: 26px; border: 1px solid var(--txt3); }
+.fig-cell--on      { background: var(--txt); }
+.q-text:focus, .apt-feedback:focus { outline: none; }
+.apt-feedback      { background: var(--surface); border: 1px solid var(--bdr2); border-radius: 12px; padding: 32px 36px; color: var(--txt); line-height: 1.7; }
+.apt-feedback h3   { font-size: 1.2rem; margin-bottom: 12px; }
+.apt-feedback p    { margin-bottom: 10px; }
+.apt-feedback-next { color: var(--txt2); }
 .q-card { background: var(--surface); border: 1px solid var(--bdr2); border-radius: 12px; padding: 40px 44px; margin-bottom: 24px; box-shadow: var(--sh); animation: fadeUp .3s var(--eout); }
 .q-top  { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; }
 .q-cat  { font-family: var(--display); font-size: .72rem; font-weight: 800; letter-spacing: .12em; color: #0a0a0a; background: var(--gold); border: 1px solid rgba(0,0,0,.15); padding: 5px 14px; border-radius: 4px; }
@@ -855,7 +854,6 @@ p, h1, h2, h3, h4, h5, li, span { word-wrap: break-word; overflow-wrap: break-wo
 ════════════════════════════════════════════════════════════ */
 [data-theme="light"] .dh-eyebrow       { color: #0a0a0a; font-weight: 700; }
 [data-theme="light"] .db-label         { color: #0a0a0a; font-weight: 700; }
-[data-theme="light"] .ati-v            { color: #0a0a0a; font-weight: 800; }
 [data-theme="light"] .ob-name span     { color: #0a0a0a; font-weight: 900; }
 [data-theme="light"] .sb-name em       { color: #0a0a0a; }
 [data-theme="light"] .pp-count span    { color: #0a0a0a; font-weight: 800; }
@@ -868,9 +866,8 @@ p, h1, h2, h3, h4, h5, li, span { word-wrap: break-word; overflow-wrap: break-wo
 [data-theme="light"] .sb-step.active .sbs-status   { color: #4a4a00; font-weight: 600; }
 [data-theme="light"] .sb-student       { background: #edf500; color: #0a0a0a; border-color: rgba(0,0,0,.2); font-weight: 700; }
 [data-theme="light"] .ds-student       { background: #edf500; color: #0a0a0a; border-color: rgba(0,0,0,.2); font-weight: 700; }
-[data-theme="light"] .ring-fg          { stroke: #0a0a0a; }
-[data-theme="light"] .apt-dot.done     { background: #0a0a0a; }
-[data-theme="light"] .apt-dot.current  { background: #edf500; border: 2px solid #0a0a0a; box-shadow: 0 0 0 3px rgba(237,245,0,.5); }
+[data-theme="light"] .apt-dot--answered { background: #0a0a0a; }
+[data-theme="light"] .apt-dot.current  { box-shadow: 0 0 0 3px rgba(237,245,0,.8); }
 [data-theme="light"] .msg-user .msg-bub{ background: rgba(237,245,0,.25); border-color: rgba(0,0,0,.14); }
 [data-theme="light"] .prof-card.selected { border-color: #0a0a0a; border-width: 2px; background: rgba(237,245,0,.2); box-shadow: 0 0 0 1px #0a0a0a; }
 [data-theme="light"] .pp-slot.filled    { border-color: rgba(0,0,0,.2); background: rgba(237,245,0,.2); }
@@ -1923,7 +1920,7 @@ body, input, textarea, button, select {
 /* JetBrains Mono for all mono/code elements */
 .ob-mono, .ob-tagline, .obs-num, .obs-desc,
 .ob-card-badge, .sbn, .sbs-label, .sbs-status,
-.q-num, .ati-l, .ati-v, .api-l, .api-v,
+.q-num,
 .dh-combo, .dhm-l, .dsn-link, .asg-label,
 .trio-overall-label, .ds-student, .adm-subtitle,
 .adm-stat-l, .adm-card-city, .adm-card-info-label,
@@ -2925,21 +2922,6 @@ h1, h2, h3, .sec-title, .dh-stream, .ob-pitch h1 {
   }
 
   /* Aptitude */
-  .apt-bar {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 16px;
-    padding: 16px;
-  }
-  .apt-timer-wrap {
-    width: 100%;
-    justify-content: space-between;
-  }
-  .apt-prog-info {
-    width: 100%;
-    flex-direction: row;
-    justify-content: space-between;
-  }
   .q-card {
     padding: 24px 20px;
   }

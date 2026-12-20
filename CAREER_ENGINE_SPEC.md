@@ -55,7 +55,7 @@ All scoring uses these fixed IDs. Gemini cannot add to them.
 | Subjects (9) | `maths` `physical_science` (physics and chemistry) `biology` `computers` `social_science` `economics_money` `languages` `art_music` `physical_education` |
 | Work style (4) | `hands_on` (−1 desk-based) · `people` (−1 independent) · `open_ended` (−1 clear steps) · `outdoors` (−1 indoors) |
 | Motivations (7) | `help_others` `create` `understand` `make_things_work` `independence` `society` `challenge` |
-| Aptitude (6) | `quantitative` `logical` `verbal` `data` `scientific` `spatial` |
+| Aptitude (6) | `quantitative` `logical` `verbal` `spatial` `scientific` `practical` |
 
 "Steady income" is stored as a life preference, not a motivation. Most students care about it, so it says nothing about which field suits them. Scoring it would unfairly push lower-income students towards particular fields.
 
@@ -125,8 +125,10 @@ interface StudentCareerProfile {
     status: "not_started" | "partial" | "complete" | "skipped";
     formVersion: string | null;
     domains: Partial<Record<AptitudeId, {
-      correct: number; attempted: number; total: 4;
-      band: "strong_here" | "comfortable" | "mixed" | "not_shown_here";
+      correct: number; attempted: number; skipped: number; total: 4;
+      coverage: number;                  // attempted / total
+      confidence: "reasonable" | "limited"; // limited = fewer than 3 answers
+      band: "strong_here" | "comfortable" | "mixed" | "not_shown_here" | "limited_evidence";
     }>>;
   };
 
@@ -393,19 +395,19 @@ Shown to students as a **"reasoning activity"**, not a test or IQ score.
 | Quantitative reasoning | 4 | 1 / 2 / 1 | Ratios, percentages and estimates in daily situations |
 | Logical reasoning | 4 | 1 / 2 / 1 | Patterns, ordering, conditions, valid conclusions |
 | Verbal comprehension | 4 | 1 / 2 / 1 | Meaning and inference from short passages, not grammar |
-| Data interpretation | 4 | 1 / 2 / 1 | Tables and charts; what the data does not show |
-| Scientific reasoning | 4 | 1 / 2 / 1 | Fair tests, variables and evidence, not recalled facts |
-| Spatial/visual reasoning | 4 | 1 / 2 / 1 | Rotation, folding, views, fitting shapes |
+| Spatial/visual reasoning | 4 | 1 / 2 / 1 | Direction, rotation, folding, solid shapes |
+| Scientific/analytical reasoning | 4 | 1 / 2 / 1 | Fair tests, reading results, causes and evidence, not recalled facts |
+| Practical/technical reasoning | 4 | 1 / 2 / 1 | Finding faults, how simple machines work, planning a task |
 | **Total** | **24** | **6 / 12 / 6** | |
 
 - Guide time is 30 minutes, with **no automatic cut-off**. The student can pause between domains. Speed is not scored.
-- Each question has 4 options and "I'm not sure". A domain can be skipped.
+- Each question has 4 options and can be skipped or changed later.
 - Aim for an item bank of at least 72 questions (12 per domain) so forms can vary. Build one reviewed form of 24 first.
 - The activity comes after the interview, so it cannot influence the student's stated interests.
 
 ### 4.2 Scoring
 
-One point per correct answer, with no negative marking. "Not sure", wrong and blank all score 0.
+One point per correct answer, with no negative marking. A domain needs **at least 3 answers** to count. With fewer, it is marked "limited evidence" and adds nothing, good or bad.
 
 | Correct out of 4 | Band shown | Scoring value |
 |---|---|---|
@@ -413,7 +415,7 @@ One point per correct answer, with no negative marking. "Not sure", wrong and bl
 | 3 | Comfortable | +0.5 |
 | 2 | Mixed | 0 |
 | 0 or 1 | Not shown here | −0.5 |
-| Domain skipped | Not attempted | No evidence (0) |
+| Fewer than 3 answered | Limited evidence | No evidence (0) |
 
 **Why the influence is small.** Four questions per domain give a rough signal. A student guessing every answer has about a 5% chance of getting 3 or more right in one domain, and about a 27% chance of doing so in at least one of six. Results are therefore shown as bands, never percentages, percentiles or ranks.
 
@@ -442,7 +444,7 @@ If confidence and activity results differ, the report says so kindly: "Maths fee
 - Pictures that rely on colour alone, or that have no text description or equivalent alternative.
 - Words such as "fail", "weak", "low IQ" or "below average".
 - Questions created live by Gemini.
-- Answer keys sent to the browser.
+- Treating the result as secure. In this version the answers are in the browser code, which is acceptable only because the activity is low-stakes and decides nothing.
 
 ### 4.5 Quality requirements
 
@@ -456,6 +458,15 @@ Each item records: ID, domain, difficulty, question, options, key, worked soluti
 6. Try it with at least 30 students. Review items that fewer than 20% or more than 90% answer correctly, and any item that stronger students miss more often than others. At 30 students, these are prompts for review and not statistics to rely on.
 
 Gemini may help draft ideas offline. A person owns and checks every item.
+
+---
+
+### 4.6 As built in Phase C
+
+- Questions are in `public/engine/aptitude-items.mjs`, and scoring is in `public/engine/aptitude.mjs`.
+- Practical/technical reasoning replaced data interpretation. Reading results moved into the scientific/analytical domain, and the aptitude column in 5.2 was rebalanced.
+- All 24 items are unreviewed drafts. `APTITUDE_CONTENT_REVIEW.md` is the sign-off sheet.
+- The journey ends at the feedback screen until the career cards are built.
 
 ---
 
@@ -494,18 +505,18 @@ Each group of weights adds up to 1 (ignoring minus signs), so a cluster cannot s
 
 | Cluster | Interests | Subjects | Work style | Motivations | Aptitude |
 |---|---|---|---|---|---|
-| `engineering` | `making_fixing` 0.6, `physical_science` 0.4 | `physical_science` 0.5, `maths` 0.5 | `hands_on` 0.6, `open_ended` 0.4 | `make_things_work` 0.6, `understand` 0.4 | `quantitative` 0.4, `spatial` 0.3, `scientific` 0.3 |
-| `tech_data` | `computing` 0.6, `maths_puzzles` 0.4 | `computers` 0.6, `maths` 0.4 | `hands_on` −0.5, `people` −0.5 | `make_things_work` 0.5, `understand` 0.5 | `logical` 0.5, `quantitative` 0.25, `data` 0.25 |
-| `natural_sci` | `living_world` 0.5, `physical_science` 0.5 | `biology` 0.5, `physical_science` 0.5 | `outdoors` 0.6, `open_ended` 0.4 | `understand` 0.7, `society` 0.3 | `scientific` 0.6, `data` 0.4 |
+| `engineering` | `making_fixing` 0.6, `physical_science` 0.4 | `physical_science` 0.5, `maths` 0.5 | `hands_on` 0.6, `open_ended` 0.4 | `make_things_work` 0.6, `understand` 0.4 | `practical` 0.3, `quantitative` 0.3, `spatial` 0.2, `scientific` 0.2 |
+| `tech_data` | `computing` 0.6, `maths_puzzles` 0.4 | `computers` 0.6, `maths` 0.4 | `hands_on` −0.5, `people` −0.5 | `make_things_work` 0.5, `understand` 0.5 | `logical` 0.5, `quantitative` 0.25, `practical` 0.25 |
+| `natural_sci` | `living_world` 0.5, `physical_science` 0.5 | `biology` 0.5, `physical_science` 0.5 | `outdoors` 0.6, `open_ended` 0.4 | `understand` 0.7, `society` 0.3 | `scientific` 0.7, `quantitative` 0.3 |
 | `health` | `health_care` 0.6, `living_world` 0.4 | `biology` 0.7, `physical_science` 0.3 | `people` 0.6, `hands_on` 0.4 | `help_others` 0.7, `understand` 0.3 | `scientific` 0.6, `verbal` 0.4 |
 | `design` | `visual_design` 0.7, `making_fixing` 0.3 | `art_music` 0.7, `computers` 0.3 | `open_ended` 0.6, `hands_on` 0.4 | `create` 0.7, `independence` 0.3 | `spatial` 0.7, `verbal` 0.3 |
 | `media` | `stories_media` 0.7, `visual_design` 0.3 | `languages` 0.6, `art_music` 0.4 | `open_ended` 0.5, `people` 0.5 | `create` 0.6, `challenge` 0.4 | `verbal` 0.7, `logical` 0.3 |
-| `business` | `organising_leading` 0.6, `money_trade` 0.4 | `economics_money` 0.6, `languages` 0.4 | `people` 0.5, `open_ended` 0.5 | `independence` 0.5, `challenge` 0.5 | `data` 0.4, `verbal` 0.3, `quantitative` 0.3 |
-| `finance` | `money_trade` 0.7, `maths_puzzles` 0.3 | `economics_money` 0.6, `maths` 0.4 | `open_ended` −0.6, `hands_on` −0.4 | `challenge` 0.5, `understand` 0.5 | `quantitative` 0.5, `data` 0.5 |
-| `humanities` | `people_society` 0.7, `stories_media` 0.3 | `social_science` 0.6, `languages` 0.4 | `people` 0.6, `hands_on` −0.4 | `help_others` 0.5, `society` 0.5 | `verbal` 0.6, `data` 0.4 |
+| `business` | `organising_leading` 0.6, `money_trade` 0.4 | `economics_money` 0.6, `languages` 0.4 | `people` 0.5, `open_ended` 0.5 | `independence` 0.5, `challenge` 0.5 | `quantitative` 0.4, `verbal` 0.3, `practical` 0.3 |
+| `finance` | `money_trade` 0.7, `maths_puzzles` 0.3 | `economics_money` 0.6, `maths` 0.4 | `open_ended` −0.6, `hands_on` −0.4 | `challenge` 0.5, `understand` 0.5 | `quantitative` 0.6, `logical` 0.4 |
+| `humanities` | `people_society` 0.7, `stories_media` 0.3 | `social_science` 0.6, `languages` 0.4 | `people` 0.6, `hands_on` −0.4 | `help_others` 0.5, `society` 0.5 | `verbal` 0.6, `scientific` 0.4 |
 | `law_policy` | `debate_fairness` 0.7, `people_society` 0.3 | `social_science` 0.6, `languages` 0.4 | `people` 0.5, `open_ended` −0.5 | `society` 0.7, `challenge` 0.3 | `verbal` 0.5, `logical` 0.5 |
-| `skilled` | `making_fixing` 0.7, `organising_leading` 0.3 | `art_music` 0.3, `computers` 0.3, `physical_science` 0.4 | `hands_on` 0.7, `open_ended` −0.3 | `make_things_work` 0.6, `independence` 0.4 | `spatial` 0.6, `quantitative` 0.4 |
-| `sport` | `sport_movement` 0.7, `health_care` 0.3 | `physical_education` 0.7, `biology` 0.3 | `hands_on` 0.4, `outdoors` 0.6 | `challenge` 0.6, `help_others` 0.4 | `verbal` 0.4, `scientific` 0.3, `data` 0.3 |
+| `skilled` | `making_fixing` 0.7, `organising_leading` 0.3 | `art_music` 0.3, `computers` 0.3, `physical_science` 0.4 | `hands_on` 0.7, `open_ended` −0.3 | `make_things_work` 0.6, `independence` 0.4 | `practical` 0.6, `spatial` 0.4 |
+| `sport` | `sport_movement` 0.7, `health_care` 0.3 | `physical_education` 0.7, `biology` 0.3 | `hands_on` 0.4, `outdoors` 0.6 | `challenge` 0.6, `help_others` 0.4 | `verbal` 0.4, `scientific` 0.3, `practical` 0.3 |
 
 ### 5.3 Formula
 
@@ -938,22 +949,22 @@ I ran the formulas and weights in this document in a small script outside the re
 | Profile | Top clusters (fit) | PCM / PCB / Com / Arts | Outcome |
 |---|---|---|---|
 | Design-oriented | `design` 93, `media` 79 | 58 / 57 / 57 / 83 | Leaning Arts |
-| Biology/health-oriented | `health` 95, `natural_sci` 75 | 59 / 88 / 53 / 59 | Leaning PCB |
+| Biology/health-oriented | `health` 95, `natural_sci` 75 | 59 / 88 / 53 / 60 | Leaning PCB |
 | Maths/technology-oriented | `tech_data` 94, `engineering` 76 | 89 / 63 / 70 / 57 | Leaning PCM |
 | Undecided | `media` 61, `sport` 58 | 52 / 53 / 53 / 57 | Still exploring |
-| Business and money | `business` 92, `finance` 80 | 65 / 57 / 90 / 64 | Leaning Commerce |
+| Business and money | `business` 92, `finance` 78 | 64 / 57 / 90 / 64 | Leaning Commerce |
 | Debate and society | `law_policy` 92, `humanities` 91 | 51 / 57 / 63 / 89 | Leaning Arts |
-| Maths and biology | `natural_sci` 80, `health` 80 | 84 / 88 / 67 / 55 | PCMB combined |
-| Practical, hands-on | `skilled` 83, `engineering` 70 | 59 / 57 / 55 / 54 | Still exploring |
+| Maths and biology | `natural_sci` 80, `health` 80 | 84 / 88 / 66 / 55 | PCMB combined |
+| Practical, hands-on | `skilled` 82, `engineering` 70 | 59 / 57 / 55 / 54 | Still exploring |
 | Sport | `sport` 90, `health` 66 | 56 / 67 / 56 / 61 | Two open: PCB/Arts |
 | Perfect aptitude, no other evidence | All equal at 55 | 53 / 53 / 53 / 53 | Still exploring |
 | Excellent aptitude, loves history | `humanities` 87, `media` 76 | 59 / 56 / 60 / 84 | Leaning Arts |
 | Empty profile | All equal at 50 | 50 / 50 / 50 / 50 | Still exploring |
-| Technology student, all aptitude questions wrong | `tech_data` 87, `engineering` 70 | 85 / 61 / 67 / 56 | Leaning PCM |
+| Technology student, all aptitude questions wrong | `tech_data` 87, `engineering` 71 | 85 / 61 / 67 / 56 | Leaning PCM |
 
 Once the section 6.2 rules are applied, the **Sport** profile should become "still exploring", because it has no supporting Arts subject. The other outcomes should not change.
 
-With 40,000 balanced random profiles, the top stream was Arts 30%, Commerce 29%, PCB 22% and PCM 20%. Each cluster came first 6% to 10% of the time (an even split is 8.3%). There is no built-in PCM lean, though there is a **mild lean towards Arts and Commerce** to review in Phase A. Random profiles do not represent real students.
+With 40,000 balanced random profiles, the top stream was Commerce 29%, Arts 29%, PCB 22% and PCM 20%. Each cluster came first 6% to 10% of the time (an even split is 8.3%). There is no built-in PCM lean, though there is a **mild lean towards Arts and Commerce** to review in Phase A. Random profiles do not represent real students.
 
 ### 9.2 Required test profiles
 

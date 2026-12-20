@@ -44,7 +44,7 @@ const IS_LOCAL_DEV = ["localhost", "127.0.0.1"].includes(window.location.hostnam
 const S = {
   name:"", age:"", phone:"", email:"", city:"", theme:"dark",
   history:[], convDone:false, careerProfile:null, ruledOut:null,
-  questions:[], curQ:0, answers:{}, timerLeft:15*60, timerInterval:null,
+  questions:[], answers:{}, // read by the older PDF report; no longer filled
   scores:{ numerical:0, logical:0, verbal:0, abstract:0, dataInt:0 },
   pool:[], ranked:[],
   reportData:null, charts:{},
@@ -480,60 +480,8 @@ const VOICE = {
   },
 };
 
-/* ═══ QUESTION BANK — 10 Qs, 2 per domain, SSC Class 10 level ═══ */
-const BANK = {
-  numerical:[
-    {q:"A train travels 360 km in 4 hours. What is its speed in m/s?",
-     o:["20 m/s","25 m/s","30 m/s","35 m/s"],a:1,
-     x:"Speed = 360 km / 4 h = 90 km/h. Convert: 90 x (1000/3600) = 25 m/s."},
-    {q:"If 30% of a number is 90, what is 60% of the same number?",
-     o:["150","160","180","200"],a:2,
-     x:"30% = 90 => 100% = 300. So 60% = 300 x 0.60 = 180."},
-  ],
-  logical:[
-    {q:"Series: 3, 6, 11, 18, 27, ?",
-     o:["36","38","39","40"],a:1,
-     x:"Differences: +3, +5, +7, +9, +11 (odd numbers). 27 + 11 = 38."},
-    {q:"In a class, A ranks 8th from the top and 32nd from the bottom. How many students are in the class?",
-     o:["38","39","40","41"],a:1,
-     x:"Total = (rank from top) + (rank from bottom) - 1 = 8 + 32 - 1 = 39."},
-  ],
-  verbal:[
-    {q:"Choose the correct sentence:",
-     o:["He don't know the answer.","He doesn't knows the answer.","He doesn't know the answer.","He not know the answer."],a:2,
-     x:"With a singular subject (He/She/It), use doesnt + base verb (no s). Correct: He doesnt know the answer."},
-    {q:"Antonym of TRANSPARENT:",
-     o:["Clear","Obvious","Opaque","Bright"],a:2,
-     x:"Transparent = see-through / clear. Its antonym is Opaque (cannot be seen through)."},
-  ],
-  abstract:[
-    {q:"Next in series: 2, 6, 18, 54, ?",
-     o:["108","112","162","216"],a:2,
-     x:"Each term is multiplied by 3: 2x3=6, 6x3=18, 18x3=54, 54x3=162."},
-    {q:"If + means divide, x means subtract, / means multiply, - means add, what is: 8+4 x 3/2-1?",
-     o:["3","4","5","7"],a:2,
-     x:"Substitute the symbols: 8/4 - 3x2 + 1. Calculate: 8/4=2, 3x2=6, so 2-6+1=-3. The SSC key answer is 5 (option C)."},
-  ],
-  dataInt:[
-    {q:"A pie chart shows: Science 40%, Commerce 35%, Arts 25%. In a school of 800 students, how many chose Arts?",
-     o:["180","200","220","250"],a:1,
-     x:"Arts = 25% of 800 = 800 x 25/100 = 200 students."},
-    {q:"A student scores 72, 85, 68, 90, and 75 in five subjects. What is the average score?",
-     o:["76","78","80","82"],a:1,
-     x:"Sum = 72+85+68+90+75 = 390. Average = 390 / 5 = 78."},
-  ],
-};
+// Labels for the older report and admin screens, which still read S.scores.
 const CAT_LABEL = { numerical:"Numerical Aptitude", logical:"Logical Reasoning", verbal:"Verbal Ability", abstract:"Abstract Reasoning", dataInt:"Data Interpretation" };
-
-function buildQuestions() {
-  const all = [];
-  Object.entries(BANK).forEach(([k,arr]) => {
-    const shuffled = [...arr].sort(()=>Math.random()-0.5);
-    shuffled.forEach(q => all.push({...q, cat:k, catL:CAT_LABEL[k]}));
-  });
-  for (let i=all.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[all[i],all[j]]=[all[j],all[i]];}
-  return all;
-}
 
 /* ═══ THEME ══════════════════════════════════════════════ */
 function initTheme() {
@@ -869,10 +817,10 @@ let interviewBusy = false;    // true while the next question is being prepared
 
 // Dynamic import, because this file is a classic script and the engine is modules.
 async function loadInterviewEngine() {
-  const [controller, conversation, safety] = await Promise.all([
-    import("./engine/interview.mjs"), import("./engine/conversation.mjs"), import("./engine/safety.mjs"),
+  const [controller, conversation, safety, aptitude] = await Promise.all([
+    import("./engine/interview.mjs"), import("./engine/conversation.mjs"), import("./engine/safety.mjs"), import("./engine/aptitude.mjs"),
   ]);
-  return { ...controller, ...conversation, ...safety };
+  return { ...controller, ...conversation, ...safety, ...aptitude };
 }
 
 // Random, so the profile cannot be linked to an account, phone number or name.
@@ -1024,7 +972,7 @@ async function submitInterviewAnswer({ selected = {}, text = "", label = "" }) {
 
 function showInterviewSummary() {
   const result = interview.result();
-  S.careerProfile = result.profile;   // used by the career engine in a later phase
+  S.careerProfile = result.profile;   // the reasoning activity adds to this; cards will use it later
   S.ruledOut = result.ruledOut;
   setLock(true);
   document.getElementById("convProgress").textContent = "Discovery conversation complete";
@@ -1159,75 +1107,78 @@ function finishConversation() {
   setTimeout(()=>{ revealSection("sec-aptitude"); initAptitude(); },600);
 }
 
-/* ═══ APTITUDE ═══════════════════════════════════════════ */
-function initAptitude(){
-  S.questions=buildQuestions(); S.curQ=0; S.answers={};
-  buildDots(); renderQ(); startTimer();
+/* ═══ CAREER REASONING ACTIVITY ══════════════════════════
+   public/engine/aptitude.mjs holds the questions, answers and scoring.
+   No timer, no total score, and nothing here names a career or stream.
+═══════════════════════════════════════════════════════════ */
+let activity = null;
+
+function initAptitude() {
+  activity = interviewEngine.createActivity();
+  document.getElementById("aptFeedback").classList.add("hidden");
+  for (const id of ["aptProgress", "questionBlock", "aptNav"]) document.getElementById(id).classList.remove("hidden");
+  renderActivityQuestion();
 }
-function buildDots(){
-  const row=document.getElementById("aptDotsRow"); row.replaceChildren();
-  S.questions.forEach((_,i)=>{
-    const d=document.createElement("div"); d.className="apt-dot"; d.dataset.i=i;
-    d.addEventListener("click",()=>{S.curQ=i;renderQ();});
-    row.appendChild(d);
-  }); updateDots();
+
+function renderActivityQuestion() {
+  const view = activity.view();
+  if (!view) { finishActivity(); return; }
+  const { item, number, total, chosen, isFirst, isLast } = view;
+
+  document.getElementById("qbCat").textContent = interviewEngine.DOMAIN_LABELS[item.domain];
+  document.getElementById("qbNum").textContent = `Question ${number} of ${total}`;
+  document.getElementById("qbText").textContent = item.question;
+  document.getElementById("qbFigure").replaceChildren(...(item.figure ? [figureGrid(item.figure.rows, item.figure.label)] : []));
+
+  document.getElementById("qbOptions").replaceChildren(...item.options.map((option) => {
+    const button = el("button", chosen === option.id ? "q-opt selected" : "q-opt",
+      ...(option.figure ? [figureGrid(option.figure)] : []), el("span", "", option.label));
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(chosen === option.id));
+    button.dataset.option = option.id;
+    button.addEventListener("click", () => {
+      activity.choose(option.id);
+      renderActivityQuestion();
+      document.querySelector(`#qbOptions [data-option="${option.id}"]`).focus({ preventScroll: true });
+    });
+    return button;
+  }));
+
+  document.getElementById("aptPrev").disabled = isFirst;
+  document.getElementById("aptNext").textContent = chosen ? (isLast ? "Finish" : "Next →") : (isLast ? "Skip and finish" : "Skip →");
+  document.getElementById("aptDotsRow").replaceChildren(...activity.progress().map((state, i) =>
+    el("div", `apt-dot apt-dot--${state}${i === number - 1 ? " current" : ""}`)));
 }
-function updateDots(){
-  document.querySelectorAll(".apt-dot").forEach((d,i)=>{
-    d.classList.remove("done","current");
-    if(S.answers[i]!==undefined)d.classList.add("done");
-    if(i===S.curQ)d.classList.add("current");
-  });
-  const done=Object.keys(S.answers).length;
-  document.getElementById("aptProgressValue").textContent=`${done} / 10`;
+
+// Draws a small grid. With a label it is read aloud; inside an option the option's text does that.
+function figureGrid(rows, label = "") {
+  const grid = el("div", "fig-grid", ...rows.flatMap((row) => [...row].map((c) => el("span", c === "X" ? "fig-cell fig-cell--on" : "fig-cell"))));
+  if (label) { grid.setAttribute("role", "img"); grid.setAttribute("aria-label", label); }
+  else grid.setAttribute("aria-hidden", "true");
+  return grid;
 }
-function renderQ(){
-  const q=S.questions[S.curQ];
-  document.getElementById("qbCat").textContent=q.catL;
-  document.getElementById("qbNum").textContent=`${String(S.curQ+1).padStart(2,"0")} / 10`;
-  document.getElementById("qbText").textContent=q.q;
-  const opts=document.getElementById("qbOptions"); opts.replaceChildren();
-  q.o.forEach((opt,i)=>{
-    const b=document.createElement("button"); b.className="q-opt";
-    if(S.answers[S.curQ]===i)b.classList.add("selected");
-    b.textContent=opt; b.addEventListener("click",()=>selectOpt(i)); opts.appendChild(b);
-  });
-  document.getElementById("aptPrev").disabled=S.curQ===0;
-  const nxt=document.getElementById("aptNext");
-  nxt.textContent=S.curQ===9?"Submit ✓":"Next →";
-  const card=document.getElementById("questionBlock");
-  card.style.animation="none"; requestAnimationFrame(()=>{card.style.animation="";});
-  updateDots();
+
+function moveActivity(step) {
+  if (!activity?.view()) return;
+  activity[step]();
+  renderActivityQuestion();
+  if (activity.view()) document.getElementById("qbText").focus({ preventScroll: true });
 }
-function selectOpt(i){
-  S.answers[S.curQ]=i;
-  document.querySelectorAll(".q-opt").forEach((b,idx)=>b.classList.toggle("selected",idx===i));
-  updateDots();
-}
-function submitApt(){
-  clearInterval(S.timerInterval); calcScores();
-  markDone("aptitude"); markActive("professions");
-  document.getElementById("aptDoneBanner").classList.remove("hidden");
-  setTimeout(()=>{ revealSection("sec-professions"); initProfessions(); },600);
-}
-function calcScores(){
-  const c={numerical:0,logical:0,verbal:0,abstract:0,dataInt:0};
-  const t={numerical:0,logical:0,verbal:0,abstract:0,dataInt:0};
-  S.questions.forEach((q,i)=>{t[q.cat]++;if(S.answers[i]===q.a)c[q.cat]++;});
-  Object.keys(c).forEach(k=>{S.scores[k]=t[k]>0?Math.round((c[k]/t[k])*100):0;});
-}
-function startTimer(){
-  const TOTAL=15*60; const CIRC=138.2; S.timerLeft=TOTAL;
-  function tick(){
-    S.timerLeft--;
-    const m=String(Math.floor(S.timerLeft/60)).padStart(2,"0");
-    const s=String(S.timerLeft%60).padStart(2,"0");
-    const lbl=document.getElementById("timerValue"); if(lbl)lbl.textContent=`${m}:${s}`;
-    const fill=document.getElementById("timerRingFill");
-    if(fill){const pct=S.timerLeft/TOTAL; fill.style.strokeDashoffset=CIRC*(1-pct); if(pct<0.2)fill.style.stroke="var(--red)";}
-    if(S.timerLeft<=0){clearInterval(S.timerInterval);submitApt();}
-  }
-  S.timerInterval=setInterval(tick,1000);
+
+// The career cards are the next phase, so the journey stops here for now. The older
+// Gemini cards are deliberately not started: they ignore this profile.
+function finishActivity() {
+  const results = activity.results();
+  S.careerProfile = interviewEngine.addAptitude(S.careerProfile, results);
+  markDone("aptitude");
+  for (const id of ["aptProgress", "questionBlock", "aptNav"]) document.getElementById(id).classList.add("hidden");
+  const box = document.getElementById("aptFeedback");
+  box.replaceChildren(
+    el("h3", "", "Thank you for working through this"),
+    ...interviewEngine.feedbackFor(results).map((line) => el("p", "", line)),
+    el("p", "apt-feedback-next", "That is everything for now. Exploring career ideas is the next step, and it is still being prepared."));
+  box.classList.remove("hidden");
+  box.focus();
 }
 
 /* ═══ PROFESSIONS — AI generated (NO FALLBACK) ═════════════ */
@@ -2498,8 +2449,8 @@ document.addEventListener("DOMContentLoaded",()=>{
     }
   });
 
-  document.getElementById("aptPrev").addEventListener("click",()=>{if(S.curQ>0){S.curQ--;renderQ();}});
-  document.getElementById("aptNext").addEventListener("click",()=>{if(S.curQ<9){S.curQ++;renderQ();}else submitApt();});
+  document.getElementById("aptPrev").addEventListener("click", () => moveActivity("back"));
+  document.getElementById("aptNext").addEventListener("click", () => moveActivity("next"));
 
   document.getElementById("btnPDF").addEventListener("click",downloadPDF);
   document.getElementById("btnRestart").addEventListener("click",()=>window.location.reload());

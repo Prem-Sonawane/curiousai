@@ -33,6 +33,13 @@ export const tidy = (n) => Math.round(n * 1e9) / 1e9 + 0;
 
 // Correct answers out of 4 -> scoring value (section 4.2).
 const APTITUDE_VALUES = [-0.5, -0.5, 0, 0.5, 1];
+/** With fewer answers than this, a domain says nothing. Skipping is never a weakness. */
+export const MIN_APTITUDE_ANSWERS = 3;
+
+/** A domain's scoring value, or undefined when there is too little evidence. */
+export function aptitudeValue({ correct, attempted }) {
+  return attempted >= MIN_APTITUDE_ANSWERS ? APTITUDE_VALUES[correct] : undefined;
+}
 
 /**
  * Returns:
@@ -104,7 +111,8 @@ export function toEngineInput(profile) {
       const valid = Number.isInteger(correct) && Number.isInteger(attempted)
         && correct >= 0 && correct <= attempted && attempted <= 4;
       if (!valid) { ignored.push(`aptitude.domains.${id}`); continue; }
-      if (attempted > 0) values.aptitude[id] = APTITUDE_VALUES[correct]; // 0 attempted = skipped
+      const value = aptitudeValue({ correct, attempted });
+      if (value !== undefined) values.aptitude[id] = value;
     }
   }
 

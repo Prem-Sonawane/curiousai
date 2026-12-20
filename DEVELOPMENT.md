@@ -26,7 +26,7 @@ This is a convenience switch, not a security control: it grants no Firebase iden
 
 ### Limits of local testing
 
-The discovery conversation and aptitude test work fully offline. A test student never reaches Gemini: the conversation uses a mock adapter, and `gemini()` refuses to run. Career suggestions and the report therefore show an error after the aptitude test. That is expected.
+The discovery conversation and the reasoning activity work fully offline. A test student never reaches Gemini: the conversation uses a mock adapter, and `gemini()` refuses to run. For every student, the journey currently ends after the reasoning activity. The older Gemini career cards and report are still in the code but are no longer started.
 
 The page still loads the Firebase SDK and other assets from the internet.
 
@@ -35,6 +35,8 @@ The page still loads the Firebase SDK and other assets from the internet.
 - `public/engine/interview.mjs` chooses questions, reads answers and decides when to stop. Questions, options and their signals are in `questions.mjs`, and typed-text matching is in `signals.mjs`.
 - `public/engine/conversation.mjs` holds the adapter interface, the mock, the server placeholder and the checks on AI wording.
 - `public/script.js` only draws the interview. Live students currently see the engine's own wording, because the server adapter is a placeholder until an authenticated endpoint exists (F-02).
+
+The reasoning activity's questions are in `public/engine/aptitude-items.mjs`, and its scoring is in `aptitude.mjs`. If you change a question, update `APTITUDE_CONTENT_REVIEW.md` as well. A test compares them.
 
 Run all tests with `npm test`.
 

@@ -144,12 +144,52 @@ async function run() {
     check($("sec-aptitude").classList.contains("hidden-section"), "aptitude opened before the student continued");
     check(S.careerProfile.interests.visual_design.value === 1 && S.ruledOut.clusterIds.join() === "finance", "profile not handed over");
     $("btnInterviewContinue").click(); await wait(700);
-    check(!$("sec-aptitude").classList.contains("hidden-section") && S.questions.length === 10 && S.convDone, "aptitude did not start");
+    check(!$("sec-aptitude").classList.contains("hidden-section") && S.convDone, "activity did not start");
+
+    // ---- The reasoning activity ----
+    const section = $("sec-aptitude").textContent;
+    check(section.includes("Career Reasoning Activity") && section.includes("This is not an exam. There are no pass or fail results."), "activity heading");
+    check(!/aptitude test|time left|time limit/i.test($("app").textContent) && !document.querySelector("#timerValue"), "old test wording or timer remains");
+    check($("qbNum").textContent === "Question 1 of 24" && document.querySelectorAll(".q-opt").length === 4, "first question");
+    check($("aptPrev").disabled && $("aptNext").textContent === "Skip →", "first question buttons");
+
+    const option = (id) => document.querySelector(`#qbOptions [data-option="${id}"]`);
+    option("a").click();
+    check(option("a").getAttribute("aria-pressed") === "true" && $("aptNext").textContent === "Next →", "choose");
+    $("aptNext").click(); $("aptNext").click(); // skip question 2
+    check($("qbNum").textContent === "Question 3 of 24" && document.querySelectorAll(".apt-dot--skipped").length === 1, "skip");
+    $("aptPrev").click(); $("aptPrev").click();
+    check(option("a").classList.contains("selected"), "answer lost when going back");
+    option("b").click();
+    check(!option("a").classList.contains("selected") && option("b").classList.contains("selected"), "change answer");
+    $("aptNext").click(); $("aptNext").click();
+
+    let pictures = 0;
+    for (let n = 3; n <= 24; n++) {
+      check($("qbNum").textContent === `Question ${n} of 24`, `expected question ${n}`);
+      pictures += document.querySelectorAll("#questionBlock .fig-grid").length;
+      const id = activity.view().item.id;
+      if (id.startsWith("SPA") || id.startsWith("QUA")) option("a").click();
+      if (n === 24) check($("aptNext").textContent === "Skip and finish", "last button");
+      $("aptNext").click();
+    }
+    check(pictures === 5, `pictures drawn: ${pictures}`);
+
+    const feedback = $("aptFeedback").textContent;
+    check(visible("aptFeedback") && !visible("questionBlock") && !visible("aptNav"), "feedback not shown");
+    check(feedback.includes("does not decide anything") && feedback.includes("still being prepared"), "feedback text");
+    check(!/\d|PCM|PCB|stream|engineer|doctor/i.test(feedback), `feedback reveals too much: ${feedback}`);
+    const { aptitude, interests } = S.careerProfile;
+    check(aptitude.status === "complete" && aptitude.domains.quantitative.attempted === 4 && aptitude.domains.logical.confidence === "limited", "results not in the profile");
+    check(interests.visual_design.value === 1, "interview evidence lost");
+    await wait(700);
+    check($("sec-professions").classList.contains("hidden-section") && !$("profGrid").children.length, "career cards were revealed");
+    $("aptNext").click(); $("aptPrev").click(); // ignored after finishing
+    check(visible("aptFeedback"), "activity reopened");
     check(networkLog.length === 0, `network used in local test mode: ${networkLog}`);
     const blocked = await gemini([{ role: "user", content: "x" }]).catch((e) => e.message);
     check(blocked === "AI is turned off in local test mode." && networkLog.length === 0, "local test mode can reach the AI");
     check(VOICE._mediaRecorder === null && !VOICE._ttsPlaying && VOICE._ttsQueue.length === 0, "voice started by itself");
-    clearInterval(S.timerInterval);
     S.isTestStudent = false; S.convDone = false;
   });
   await record("interview: normal students use the placeholder, with no network", async () => {
@@ -225,17 +265,13 @@ async function run() {
     check($("chatFeed").querySelectorAll("br").length === 3, "line breaks");
   });
 
-  await surface("aptitude question", (v) => {
-    S.questions = Array.from({ length: 10 }, () => ({ q: v, o: [v, v, v, v], a: 0, cat: "verbal", catL: v }));
-    S.curQ = 0; S.answers = {}; buildDots(); renderQ();
+  await surface("reasoning activity", (v) => {
+    const options = ["a", "b", "c", "d"].map((id) => ({ id, label: v, figure: ["X.."] }));
+    activity = interviewEngine.createActivity({ items: [{ id: "T", domain: "verbal", question: v, figure: { label: "x", rows: ["X.."] }, options, answer: "a" }] });
+    $("questionBlock").classList.remove("hidden");
+    renderActivityQuestion();
     return $("questionBlock");
-  }, { times: 6 });
-  await record("aptitude handlers", () => {
-    document.querySelectorAll(".q-opt")[2].click();
-    check(S.answers[0] === 2 && document.querySelectorAll(".q-opt")[2].classList.contains("selected"), "option click");
-    document.querySelectorAll(".apt-dot")[4].click();
-    check(S.curQ === 4, "dot click");
-  });
+  }, { times: 5 });
 
   S.history = []; S.scores = { ...NUMBERS };
   await surface("career cards", async (v) => {

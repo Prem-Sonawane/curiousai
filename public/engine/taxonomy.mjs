@@ -29,7 +29,7 @@ export const CLUSTERS = deepFreeze({
       subject: { physical_science: 0.5, maths: 0.5 },
       style: { hands_on: 0.6, open_ended: 0.4 },
       motivation: { make_things_work: 0.6, understand: 0.4 },
-      aptitude: { quantitative: 0.4, spatial: 0.3, scientific: 0.3 },
+      aptitude: { practical: 0.3, quantitative: 0.3, spatial: 0.2, scientific: 0.2 },
     },
   },
   tech_data: {
@@ -41,7 +41,7 @@ export const CLUSTERS = deepFreeze({
       subject: { computers: 0.6, maths: 0.4 },
       style: { hands_on: -0.5, people: -0.5 },
       motivation: { make_things_work: 0.5, understand: 0.5 },
-      aptitude: { logical: 0.5, quantitative: 0.25, data: 0.25 },
+      aptitude: { logical: 0.5, quantitative: 0.25, practical: 0.25 },
     },
   },
   natural_sci: {
@@ -53,7 +53,7 @@ export const CLUSTERS = deepFreeze({
       subject: { biology: 0.5, physical_science: 0.5 },
       style: { outdoors: 0.6, open_ended: 0.4 },
       motivation: { understand: 0.7, society: 0.3 },
-      aptitude: { scientific: 0.6, data: 0.4 },
+      aptitude: { scientific: 0.7, quantitative: 0.3 },
     },
   },
   health: {
@@ -101,7 +101,7 @@ export const CLUSTERS = deepFreeze({
       subject: { economics_money: 0.6, languages: 0.4 },
       style: { people: 0.5, open_ended: 0.5 },
       motivation: { independence: 0.5, challenge: 0.5 },
-      aptitude: { data: 0.4, verbal: 0.3, quantitative: 0.3 },
+      aptitude: { quantitative: 0.4, verbal: 0.3, practical: 0.3 },
     },
   },
   finance: {
@@ -113,7 +113,7 @@ export const CLUSTERS = deepFreeze({
       subject: { economics_money: 0.6, maths: 0.4 },
       style: { open_ended: -0.6, hands_on: -0.4 },
       motivation: { challenge: 0.5, understand: 0.5 },
-      aptitude: { quantitative: 0.5, data: 0.5 },
+      aptitude: { quantitative: 0.6, logical: 0.4 },
     },
   },
   humanities: {
@@ -125,7 +125,7 @@ export const CLUSTERS = deepFreeze({
       subject: { social_science: 0.6, languages: 0.4 },
       style: { people: 0.6, hands_on: -0.4 },
       motivation: { help_others: 0.5, society: 0.5 },
-      aptitude: { verbal: 0.6, data: 0.4 },
+      aptitude: { verbal: 0.6, scientific: 0.4 },
     },
   },
   law_policy: {
@@ -149,7 +149,7 @@ export const CLUSTERS = deepFreeze({
       subject: { art_music: 0.3, computers: 0.3, physical_science: 0.4 },
       style: { hands_on: 0.7, open_ended: -0.3 },
       motivation: { make_things_work: 0.6, independence: 0.4 },
-      aptitude: { spatial: 0.6, quantitative: 0.4 },
+      aptitude: { practical: 0.6, spatial: 0.4 },
     },
   },
   sport: {
@@ -161,7 +161,7 @@ export const CLUSTERS = deepFreeze({
       subject: { physical_education: 0.7, biology: 0.3 },
       style: { hands_on: 0.4, outdoors: 0.6 },
       motivation: { challenge: 0.6, help_others: 0.4 },
-      aptitude: { verbal: 0.4, scientific: 0.3, data: 0.3 },
+      aptitude: { verbal: 0.4, scientific: 0.3, practical: 0.3 },
     },
   },
 });
