@@ -92,6 +92,28 @@ async function checkSmallScreen() {
   frame.remove();
 }
 
+// The real report in a page of a given width: nothing may stick out or be cut off.
+async function checkReportWidth(width) {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = `position:fixed;left:0;top:0;width:${width}px;height:740px;border:0`;
+  document.body.append(frame);
+  const doc = frame.contentDocument;
+  doc.documentElement.dataset.theme = "light";
+  const css = doc.createElement("link"); css.rel = "stylesheet"; css.href = "/style.css";
+  const loaded = new Promise((resolve) => { css.onload = resolve; });
+  doc.head.append(css); await loaded;
+  doc.body.append(doc.importNode(document.querySelector(".report-page"), true));
+  check(doc.documentElement.scrollWidth <= doc.documentElement.clientWidth, `report scrolls sideways at ${width}: ${doc.documentElement.scrollWidth}`);
+  for (const n of doc.querySelectorAll("#reportBody *")) {
+    const box = n.getBoundingClientRect();
+    check(box.left >= -0.5 && box.right <= width + 0.5, `${n.className?.baseVal ?? n.className} sticks out at ${width}`);
+    if (!n.children.length && n.textContent) check(parseFloat(frame.contentWindow.getComputedStyle(n).fontSize) >= 11, `small text at ${width}: ${n.textContent}`);
+  }
+  const charts = new Set([...doc.querySelectorAll(".chart")].map((n) => Math.round(n.getBoundingClientRect().left)));
+  check(charts.size === (width < 640 ? 1 : width < 900 ? 2 : 3), `${charts.size} chart columns at ${width}`);
+  frame.remove();
+}
+
 const visible = (id) => !$(id).classList.contains("hidden");
 
 async function run() {
@@ -252,7 +274,7 @@ async function run() {
       check(!/Skills|Class 10|Class 11/i.test(c.textContent), `card is too detailed: ${c.textContent}`);
       check(!/PCM|PCB|stream|perfect|\d ?%|I love drawing/i.test(c.textContent), `card text: ${c.textContent}`);
     }
-    check($("btnRankContinue").disabled && $("btnRankReset").disabled, "buttons before choosing");
+    check(!$("btnRankContinue").disabled && $("btnRankReset").disabled && $("rankCount").textContent.startsWith("Optional"), "choosing should be optional");
 
     // ---- The detailed view ----
     const dialog = $("careerDialog");
@@ -293,22 +315,27 @@ async function run() {
     check(looks[0].back !== looks[1].back && looks.every((l) => l.card >= 7 && l.button >= 7), `themes: ${JSON.stringify(looks)}`);
     await checkSmallScreen();
     [0, 1, 2, 3].forEach(add);
-    check($("btnRankContinue").disabled && $("rankCount").textContent === "4 of 5 chosen", "four is not enough");
+    check(!$("btnRankContinue").disabled && $("rankCount").textContent === "4 of up to 5 chosen", "count of chosen careers");
     add(4);
     check(!$("btnRankContinue").disabled && ranked().join() === titles.slice(0, 5).join(), "five chosen");
     add(5);
     check(ranked().length === 5 && $("rankStatus").textContent.includes("already have five"), "sixth card accepted");
-    check(cards()[5].querySelector(".explore-pick").textContent === "Top five is full", "the card itself should say the list is full");
+    check(cards()[5].querySelector(".explore-pick").textContent === "List is full", "the card itself should say the list is full");
     press(1, "up");
     check(ranked()[0] === titles[1] && document.activeElement.dataset.action === "down", "move up and keep focus");
     press(0, "down"); press(4, "remove");
-    check(ranked().join() === titles.slice(0, 4).join() && $("btnRankContinue").disabled, "move down and remove");
+    check(ranked().join() === titles.slice(0, 4).join(), "move down and remove");
     check(cards()[4].querySelector(".explore-pick").getAttribute("aria-pressed") === "false" && cards()[0].classList.contains("selected"), "card state");
     $("btnRankReset").click();
     check(ranked().length === 0 && !document.querySelector(".explore-card.selected"), "reset");
     $("btnMoreCareers").click(); // two more, only when asked
     titles.push(...cards().slice(6).map((c) => c.querySelector("h3").textContent));
     check(new Set(titles).size === 8 && !visible("btnMoreCareers") && document.activeElement === cards()[6].querySelector(".explore-open"), `more: ${titles}`);
+    // ---- A report without choosing or ranking anything ----
+    $("btnRankContinue").click();
+    check($("sec-report").classList.contains("visible-section") && S.rankedCareerIds.length === 0 && careerReport.pages[1].careers.cards.length === 6
+      && $("exploreDone").textContent.includes("did not choose any careers") && !$("reportBody").querySelector(".report-choices"), "report without a ranking");
+    $("exploreDone").querySelector("button").click();
     [7, 6, 5, 4, 3].forEach(add);
     $("btnRankContinue").click();
     const done = $("exploreDone").textContent;
@@ -318,44 +345,53 @@ async function run() {
 
     // ---- Report and PDF ----
     const reportShown = () => $("sec-report").classList.contains("visible-section");
-    // Text of the report in reading order, one entry per element that holds text itself.
-    const shownText = () => [...$("reportBody").querySelectorAll("*")].filter((n) => !n.children.length && n.textContent).map((n) => n.textContent);
+    // Text of the report in reading order, one entry per element that holds text itself. Icons are decoration.
+    const shownText = () => [...$("reportBody").querySelectorAll("*")].filter((n) => !n.children.length && n.textContent && !n.closest("[aria-hidden]")).map((n) => n.textContent);
     const expected = () => interviewEngine.reportText(careerReport);
+    const inReport = (selector) => [...$("reportBody").querySelectorAll(selector)];
     check(reportShown() && visible("reportActions"), "report not shown");
-    check([...$("reportBody").querySelectorAll("h4")].map((n) => n.textContent).join("|") === "Study Direction Summary|What we learned about you|Career areas to explore|Your five selected careers|Career Reasoning Activity Results|Next steps", "report sections");
-    check($("reportBody").querySelector("h3").textContent === "Your Curious Minds Career Exploration Report", "report title");
-    // A design student: the badge names Arts and Humanities.
-    const badge = $("reportBody").querySelector(".report-badge");
-    check(badge && /Arts and Humanities/.test(badge.textContent) && /Suggested/.test(badge.textContent), `badge: ${badge?.textContent}`);
-    check([...$("reportBody").querySelectorAll("[data-reason]")].every((n) => /^[a-z]+:/.test(n.dataset.reason)), "reason IDs");
-
-    // Each chart's drawing matches the report data.
-    for (const section of careerReport.sections.filter((x) => x.chart)) {
-      const figure = $("reportBody").querySelector(`[data-chart="${section.id}"]`);
-      const rows = [...figure.querySelectorAll("[data-row]")];
-      check(rows.length === section.chart.rows.length, `${section.id}: rows`);
-      section.chart.rows.forEach((row, i) => {
-        const node = rows[i];
-        check(node.dataset.row === row.id && node.textContent.includes(row.label) && node.textContent.includes(row.valueText), `${section.id}: ${row.id}`);
-        if (section.chart.kind === "bars") {
-          const fill = node.querySelector(".chart-fill");
-          if (row.value === null) check(!fill && node.classList.contains("chart-row--limited"), `${row.id} should be limited`);
-          else if (row.value > 0) check(Math.abs(Number(fill.getAttribute("width")) - Math.max(4, row.value * 100)) < 1e-6, `${row.id} bar length`);
-        }
-      });
-      if (section.chart.kind === "donut" && section.chart.mode === "evidence") {
-        const lengths = [...figure.querySelectorAll(".donut-segment")].map((c) => Number(c.getAttribute("stroke-dasharray").split(" ")[0]));
-        const expectedLengths = section.chart.rows.filter((row) => row.value > 0).map((row) => row.value * 100);
-        check(lengths.length === expectedLengths.length && lengths.every((l, i) => Math.abs(l - expectedLengths[i]) < 1e-6), "donut segments");
-        check(figure.querySelector("svg").getAttribute("aria-label").includes(section.chart.rows[0].valueText), "donut text alternative");
-      }
-    }
-    check($("reportBody").querySelectorAll('[data-chart="reasoning"] [data-row]').length === 6, "six reasoning bars");
-    check(getComputedStyle(document.querySelector(".report-page")).backgroundColor === "rgb(255, 249, 232)", "light report background");
+    check(inReport(".report-sheet").length === 2, "two sheets");
+    check(inReport("h4").map((n) => n.textContent).join("|") === "Your recommended study direction|Aptitude performance|Interest Profile|Reasoning Profile|Study Direction Comparison|Your personal profile|Your aspirations|Your career discoveries|Your next steps", `report sections: ${inReport("h4").map((n) => n.textContent)}`);
+    // A design student: the verdict names Arts and Humanities.
+    check(inReport(".verdict-direction")[0].textContent === "Arts and Humanities" && /^(STRONGLY|MODERATELY) SUGGESTED$/.test(inReport(".verdict-badge")[0].textContent), "verdict");
+    check(inReport("[data-reason]").length > 8 && inReport("[data-reason]").every((n) => /^[a-z]+(:|$)/.test(n.dataset.reason)), "reason IDs");
     check(shownText().join("|") === expected().join("|"), "the page and the report data differ");
-    check([...document.querySelectorAll('[aria-labelledby="report-careers"] h5')].map((n) => n.textContent).join() === [7, 6, 5, 4, 3].map((i, n) => `${n + 1}. ${titles[i]}`).join(), "ranked order in the report");
-    const withoutChart = [...$("reportBody").children].map((n) => n.textContent).join(" ").replace($("reportBody").querySelector('[data-chart="summary"]').textContent, "");
-    check(!/Test Student|Test City|0000000000|example\.invalid|I love drawing|want to die|PCM|PCB|coaching|admission/i.test(withoutChart), "report shows something it must not");
+
+    // Each drawing matches the report data.
+    const [first, second] = careerReport.pages;
+    const blocks = inReport(".apt-row");
+    check(blocks.length === 6, "six reasoning domains");
+    first.aptitude.rows.forEach((row, i) => {
+      const count = (kind) => blocks[i].querySelectorAll(`.apt-block--${kind}`).length;
+      check(blocks[i].dataset.row === row.id && count("correct") === row.correct && count("wrong") === row.attempted - row.correct && count("open") === row.total - row.attempted, `${row.id}: blocks`);
+    });
+    check(blocks.find((n) => n.dataset.row === "verbal").textContent.includes("Not answered") && !blocks.find((n) => n.dataset.row === "verbal").querySelector(".apt-block--wrong"), "a skipped domain looks like a low one");
+    const [donut, radar, directions] = first.charts;
+    const values = (id, selector) => inReport(`[data-chart="${id}"] ${selector}`).map((n) => Number(n.dataset.value));
+    check(values("interests", ".donut-segment").join() === donut.rows.map((r) => r.value).join() && donut.rows.length > 0, "donut values");
+    check(values("reasoning", ".radar-dot").join() === radar.rows.filter((r) => r.value !== null).map((r) => r.value).join() && inReport(".radar-used").length === 2 && inReport(".radar-label").length === 6, "radar values");
+    check(values("directions", "li").join() === directions.rows.map((r) => r.value).join() && inReport(".bar-fill--lead").length === 1, "direction values");
+    check(inReport(".report-career").length === 6 && inReport(".report-career h5").map((n) => n.textContent).join() === titles.slice(0, 6).join(), "the six careers");
+    check(inReport(".report-choices")[0].textContent.endsWith(`${[7, 6, 5, 4, 3].map((i) => titles[i]).join(", ")}.`), "chosen careers");
+    check(second.aspirations && inReport(".report-aspirations").length === 1, "aspirations");
+    const page = $("reportBody").textContent;
+    check(!/Test Student|Test City|0000000000|example\.invalid|I love drawing|want to die|coaching|admission/i.test(page), "report shows something it must not");
+
+    // Both themes, and a wide and a narrow screen.
+    const startTheme = document.documentElement.dataset.theme;
+    const still = document.createElement("style"); still.textContent = "*{transition:none!important}"; document.head.append(still);
+    const backs = ["light", "dark"].map((name) => {
+      document.documentElement.dataset.theme = name;
+      const solid = (n) => { for (let x = n; x; x = x.parentElement) { const c = getComputedStyle(x).backgroundColor; if (!/^rgba.*, 0\)$|transparent/.test(c)) return c; } return "rgb(255, 255, 255)"; };
+      for (const n of inReport("*").filter((x) => !x.children.length && x.textContent && !x.closest("[aria-hidden], svg"))) {
+        const ratio = contrast(getComputedStyle(n).color, solid(n));
+        check(ratio >= 4.5, `${name}: contrast ${ratio.toFixed(1)} on "${n.textContent.slice(0, 40)}"`);
+      }
+      return solid(inReport(".report-sheet")[0]);
+    });
+    document.documentElement.dataset.theme = startTheme; still.remove();
+    check(backs[0] === "rgb(255, 249, 232)" && backs[1] !== backs[0], `report themes: ${backs}`);
+    for (const width of [360, 768, 1280]) await checkReportWidth(width);
 
     const { pdfStrings } = await import("./pdf-reader.mjs");
     const files = [];
@@ -370,8 +406,9 @@ async function run() {
     const pdfs = await Promise.all(files.map(async (f) => new Uint8Array(await f.blob.arrayBuffer())));
     check(files.length === 2 && files[0].name === "curious-minds-career-report.pdf" && files[0].href.startsWith("blob:") && files[0].blob.type === "application/pdf", "PDF file");
     check(pdfs[0].join() === pdfs[1].join(), "two downloads differ");
+    check(new TextDecoder("latin1").decode(pdfs[0]).match(/\/Type \/Page\b/g).length === 2, "the download is not two pages");
     const squash = (list) => list.join(" ").replace(/\s+/g, " ").trim();
-    check(squash(pdfStrings(pdfs[0]).filter((t) => t !== "•" && !/^Page \d+ of \d+$/.test(t))) === squash(shownText()), "the PDF does not match the page");
+    check(squash(pdfStrings(pdfs[0]).filter((t) => t !== "•" && !/^Page \d+ of \d+$/.test(t))).replace(/ · /g, " ") === squash(shownText()), "the PDF does not match the page");
     check(document.querySelectorAll("*").length === elementsBefore && $("reportStatus").textContent.includes("has not been sent anywhere"), "PDF leftovers or message");
     const makePdf = interviewEngine.createReportPdf;
     interviewEngine.createReportPdf = () => { throw new Error("broken"); };
@@ -383,7 +420,7 @@ async function run() {
     $("exploreDone").querySelector("button").click();
     check(visible("exploreChoose") && ranked().length === 5 && !reportShown(), "choices lost, or report still shown, when going back");
     press(0, "down"); $("btnRankContinue").click();
-    check(document.querySelector('[aria-labelledby="report-careers"] h5').textContent === `1. ${titles[6]}`, "report did not follow the new order");
+    check(inReport(".report-choices")[0].textContent.includes(`order: ${titles[6]}, ${titles[7]}`), "report did not follow the new order");
     const savedProfile = S.careerProfile;
     S.careerProfile = null; showReport();
     check($("reportBody").textContent.includes("could not prepare your report") && !visible("reportActions"), "missing data should show a message");
@@ -565,15 +602,19 @@ async function run() {
   // ---- Report ----
   S.ranked = [0, 1]; S.pool = pool("x");
   await surface("report text", (v) => {
-    const block = { heading: v, label: v, tags: [v], paragraphs: [v], itemsTitle: v, items: [v, { id: v, text: v }] };
-    const rows = [{ id: v, label: v, value: 0.5, valueText: v }, { id: "b", label: v, value: null, valueText: v }];
-    const chart = (kind) => ({ kind, mode: "evidence", title: v, caption: v, rows });
-    const hostile = { title: v, intro: [v], disclaimer: v, sections: [
-      { id: "x", title: v, intro: [v], badge: { direction: v, text: v }, chart: chart("donut"), blocks: [block] },
-      { id: "y", title: v, intro: [v], chart: chart("bars"), blocks: [block] }] };
+    const groups = [{ label: v, items: [{ id: v, text: v }] }];
+    const row = { id: v, label: v, valueText: v, value: 0.5 };
+    const chart = (kind) => ({ id: "x", kind, title: v, about: v, reading: v, rows: [row, { ...row, lead: true }, row] });
+    const hostile = { brand: v, title: v, intro: v, disclaimer: v, pages: [
+      { title: v, verdict: { title: v, state: "strong", direction: v, badge: v, subjects: v, summary: v, meaning: v, reasonsTitle: v, reasons: [{ id: v, text: v }], also: { title: v, text: v } },
+        aptitude: { title: v, legend: [v, v, v], rows: [{ ...row, note: v, state: "read", correct: 1, attempted: 2, total: 4 }], note: v },
+        charts: [chart("donut"), chart("radar"), chart("bars")] },
+      { title: v, profile: { title: v, intro: v, groups }, aspirations: { title: v, note: v, groups },
+        careers: { title: v, intro: v, choices: v, cards: [{ id: v, title: v, area: v, areaId: v, summary: v, reason: v, note: v }] },
+        steps: { title: v, intro: v, items: [{ title: v, text: v }] } }] };
     $("reportBody").replaceChildren(...reportNodes(hostile));
     return $("reportBody");
-  }, { times: 2 + 2 * 2 + 2 + 2 * (2 + 4) + 2 * 7 + 1 });
+  }, { times: 4 + 2 + 10 + (5 + 3) + (9 + 6 + 9) + 4 + 4 + (3 + 5) + 4 });
 
   // Older stored reports, which admins can still open.
   const showStored = (stream) => (v) => {

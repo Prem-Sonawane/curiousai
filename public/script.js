@@ -1225,9 +1225,9 @@ function renderRanking(message) {
     const card = button.closest("[data-career]");
     const place = ids.indexOf(card.dataset.career) + 1;
     card.classList.toggle("selected", place > 0);
-    button.textContent = place ? `Number ${place} ✓` : ids.length >= total ? "Top five is full" : "+ Top five";
-    button.setAttribute("aria-label", `${place ? `Number ${place} in your top five. Remove`
-      : ids.length >= total ? "You have five. Remove one to add this" : "Add to my top five"}: ${careerTitle(card.dataset.career)}`);
+    button.textContent = place ? `Number ${place} ✓` : ids.length >= total ? "List is full" : "+ My list";
+    button.setAttribute("aria-label", `${place ? `Number ${place} in your list. Remove`
+      : ids.length >= total ? "You have five. Remove one to add this" : "Add to my list"}: ${careerTitle(card.dataset.career)}`);
     button.setAttribute("aria-pressed", String(place > 0));
     button.classList.toggle("is-full", !place && ids.length >= total);
   });
@@ -1253,10 +1253,9 @@ function renderRanking(message) {
     return row;
   });
   document.getElementById("rankList").replaceChildren(...rows);
-  document.getElementById("rankCount").textContent = `${ids.length} of ${total} chosen`;
+  document.getElementById("rankCount").textContent = ids.length ? `${ids.length} of up to ${total} chosen` : "Optional. Choosing careers you like can make your study direction clearer.";
   document.getElementById("rankStatus").textContent = message;
   document.getElementById("btnRankReset").disabled = ids.length === 0;
-  document.getElementById("btnRankContinue").disabled = !ranking.isComplete();
 }
 
 function moveCareer(id, step) {
@@ -1269,16 +1268,16 @@ function moveCareer(id, step) {
 }
 
 function finishExploration() {
-  if (!ranking.isComplete()) return;
   S.rankedCareerIds = ranking.ids();
   markDone("professions");
   const change = el("button", "btn-prev", "← Change my choices");
   change.addEventListener("click", changeChoices);
   const box = document.getElementById("exploreDone");
   box.replaceChildren(
-    el("h3", "", "Your top five to explore"),
-    el("ol", "", ...S.rankedCareerIds.map((id) => el("li", "", careerTitle(id)))),
-    el("p", "", "Your report is below. It uses these choices together with what you told us in the chat."),
+    el("h3", "", S.rankedCareerIds.length ? "The careers you chose" : "Your report is ready"),
+    ...(S.rankedCareerIds.length ? [el("ol", "", ...S.rankedCareerIds.map((id) => el("li", "", careerTitle(id))))] : []),
+    el("p", "", S.rankedCareerIds.length ? "Your report is below. It uses these choices together with what you told us in the chat."
+      : "Your report is below. You did not choose any careers, and that is fine. You can go back and choose some at any time."),
     change);
   showExplorePanel("exploreDone");
   showReport();
@@ -1325,47 +1324,69 @@ function showReport() {
 function reportProblem(incomplete) {
   const retry = el("button", "btn-next", "Try again");
   retry.addEventListener("click", showReport);
-  const change = el("button", "btn-prev", "Choose my five careers again");
+  const change = el("button", "btn-prev", "Go back to the careers");
   change.addEventListener("click", changeChoices);
   const box = el("div", "explore-message",
     el("h3", "", "We could not prepare your report"),
     el("p", "", incomplete
-      ? "Some of the information for your report is missing. Choosing your five careers again usually fixes this."
+      ? "Some of the information for your report is missing. Going back to the careers usually fixes this."
       : "Something went wrong on our side. Your answers are still here, so please try again."),
     el("div", "report-buttons", ...(incomplete ? [change, retry] : [retry, change])));
   box.setAttribute("role", "alert");
   return box;
 }
 
+const listOf = (className, items) => el("ul", className, ...items.map((item) => {
+  const li = el("li", "", item.text);
+  li.dataset.reason = item.id; // which evidence this came from
+  return li;
+}));
+const textIf = (tag, className, text) => (text ? [el(tag, className, text)] : []);
+
+// Two sheets on screen, matching the two pages of the PDF.
 function reportNodes(report) {
-  const list = (items) => el("ul", "", ...items.map((item) => {
-    const li = el("li", "", interviewEngine.itemText(item));
-    if (item.id) li.dataset.reason = item.id; // which evidence this sentence came from
-    return li;
-  }));
+  const [one, two] = report.pages;
+  const section = (id, title, className, ...content) => {
+    const heading = el("h4", "report-heading", title);
+    heading.id = `report-${id}`;
+    const node = el("section", `report-section ${className}`, heading, ...content);
+    node.setAttribute("aria-labelledby", heading.id);
+    return node;
+  };
+  const groups = (list) => el("div", list.length ? "report-groups" : "hidden", ...list.map((g) => el("div", "report-group", el("h5", "", g.label), listOf("report-chips", g.items))));
+  const { verdict: v, aptitude: a, charts } = one;
+  const { profile, aspirations, careers, steps } = two;
+
   return [
-    el("header", "report-header", el("h3", "report-title", report.title), ...report.intro.map((text) => el("p", "", text))),
-    ...report.sections.map((section) => {
-      const heading = el("h4", "report-heading", section.title);
-      heading.id = `report-${section.id}`;
-      const node = el("section", `report-section report-section--${section.id}`, heading,
-        ...(section.badge ? [el("div", "report-badge",
-          el("span", "report-badge-direction", section.badge.direction),
-          el("span", "report-badge-label", section.badge.text))] : []),
-        ...section.intro.map((text) => el("p", "report-intro", text)),
-        ...(section.chart ? [chartNode(section.chart, section.id)] : []),
-        ...section.blocks.map((block) => el("div", "report-block",
-          ...(block.heading ? [el("h5", "", block.heading)] : []),
-          ...(block.label ? [el("div", "report-label", block.label)] : []),
-          ...(block.tags?.length ? [el("div", "report-tags", ...block.tags.map((tag, i) => el("span", i === 0 ? "report-tag report-tag--own" : "report-tag", tag)))] : []),
-          ...(block.paragraphs ?? []).map((text) => el("p", "", text)),
-          ...(block.itemsTitle ? [el("div", "report-items-title", block.itemsTitle)] : []),
-          ...(block.items?.length ? [list(block.items)] : []))));
-      node.setAttribute("aria-labelledby", heading.id);
-      return node;
-    }),
-    el("p", "report-disclaimer", report.disclaimer),
+    el("article", "report-sheet",
+      el("header", "report-header", el("p", "report-brand", report.brand), el("h3", "report-title", report.title), el("p", "", report.intro), el("p", "report-page-title", one.title)),
+      section("verdict", v.title, `report-verdict report-verdict--${v.state}`,
+        el("div", "verdict-main",
+          el("div", "",
+            el("p", "verdict-direction", v.direction), el("p", "verdict-badge", v.badge),
+            ...textIf("p", "report-soft", v.subjects), el("p", "verdict-summary", v.summary), el("p", "report-soft", v.meaning)),
+          el("div", "", el("h5", "", v.reasonsTitle), listOf("verdict-reasons", v.reasons))),
+        ...(v.also ? [el("div", "verdict-also", el("h5", "", v.also.title), el("p", "", v.also.text))] : [])),
+      section("aptitude", a.title, "", aptitudeChart(a), el("p", "report-soft", a.note)),
+      el("div", "report-charts", ...charts.map(chartNode))),
+    el("article", "report-sheet",
+      el("h3", "report-title report-title--second", two.title),
+      section("profile", profile.title, "", el("p", "report-soft", profile.intro), groups(profile.groups)),
+      ...(aspirations ? [section("aspirations", aspirations.title, "report-aspirations", el("p", "report-soft", aspirations.note), groups(aspirations.groups))] : []),
+      section("careers", careers.title, "report-section--plain", el("p", "report-soft", careers.intro),
+        el("div", "report-careers", ...careers.cards.map(reportCareer)), ...textIf("p", "report-choices", careers.choices)),
+      section("steps", steps.title, "", el("p", "report-soft", steps.intro),
+        el("ol", "report-steps", ...steps.items.map((step) => el("li", "", el("h5", "", step.title), el("p", "", step.text))))),
+      el("p", "report-soft", report.disclaimer)),
   ];
+}
+
+// The same look as the cards in the exploration step, without the buttons.
+function reportCareer(career) {
+  const card = el("div", `report-career ${areaClass(career)}`, areaTag(career), el("h5", "", career.title),
+    el("p", "", career.summary), el("p", "report-career-reason", career.reason), ...textIf("p", "report-soft", career.note));
+  card.dataset.career = career.id;
+  return card;
 }
 
 /* ═══ CHARTS: small local SVG drawings. Every value is also written out as text. ═══ */
@@ -1376,58 +1397,88 @@ function svgEl(tag, attributes) {
   return node;
 }
 const chartValue = (value) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
+const hidden = (node) => { node.setAttribute("aria-hidden", "true"); return node; };
 
-function chartNode(chart, sectionId) {
-  const title = el("h5", "chart-title", chart.title);
-  title.id = `chart-${sectionId}`;
-  const figure = el("figure", `chart chart--${chart.kind} chart--${chart.mode}`, title, el("p", "chart-caption", chart.caption),
-    chart.kind === "donut" ? donutChart(chart) : barChart(chart));
+// One block per question, so a skipped question never looks like a wrong answer.
+function aptitudeChart(aptitude) {
+  const kind = (row, i) => (i < row.correct ? "correct" : i < row.attempted ? "wrong" : "open");
+  const block = (name) => el("span", `apt-block apt-block--${name}`);
+  return el("div", "apt-chart",
+    el("div", "apt-legend", ...aptitude.legend.map((label, i) => el("span", "apt-key", hidden(block(["correct", "wrong", "open"][i])), el("span", "", label)))),
+    el("ul", "apt-rows", ...aptitude.rows.map((row) => {
+      const item = el("li", `apt-row apt-row--${row.state}`, el("span", "apt-label", row.label),
+        hidden(el("div", "apt-bar", ...Array.from({ length: Math.min(12, Number(row.total) || 0) }, (_, i) => block(kind(row, i))))),
+        el("strong", "apt-score", row.valueText), ...textIf("span", "report-soft", row.note));
+      item.dataset.row = row.id;
+      return item;
+    })));
+}
+
+function chartNode(chart) {
+  const title = el("h4", "chart-title", chart.title);
+  title.id = `chart-${chart.id}`;
+  const draw = { donut: donutChart, radar: radarChart, bars: directionChart }[chart.kind];
+  const figure = el("figure", `report-section chart chart--${chart.kind}`, title, el("p", "report-soft", chart.about),
+    el("div", "chart-plot", ...draw(chart)), el("figcaption", "chart-reading", chart.reading));
   figure.setAttribute("role", "group");
   figure.setAttribute("aria-labelledby", title.id);
-  figure.dataset.chart = sectionId;
+  figure.dataset.chart = chart.id;
   return figure;
 }
 
-function barChart(chart) {
-  return el("ul", "chart-bars", ...chart.rows.map((row) => {
-    const limited = row.value === null;
-    const bar = svgEl("svg", { viewBox: "0 0 100 8", preserveAspectRatio: "none", class: "chart-bar", "aria-hidden": "true", focusable: "false" });
-    bar.append(svgEl("rect", { x: 0, y: 0, width: 100, height: 8, rx: 4, class: limited ? "chart-track chart-track--limited" : "chart-track" }));
-    if (!limited && row.value > 0) bar.append(svgEl("rect", { x: 0, y: 0, width: Math.max(4, chartValue(row.value) * 100), height: 8, rx: 4, class: "chart-fill" }));
-    const item = el("li", limited ? "chart-row chart-row--limited" : "chart-row",
-      el("span", "chart-label", row.label), el("span", "chart-value", row.valueText), bar);
+function donutChart(chart) {
+  const radius = 15.915; // a circumference of 100, so lengths are shares of the ring
+  const svg = hidden(svgEl("svg", { viewBox: "0 0 42 42", class: "chart-donut", focusable: "false" })); // the list below says the same
+  if (!chart.rows.length) svg.append(svgEl("circle", { cx: 21, cy: 21, r: radius, class: "donut-track" }));
+  let start = 0;
+  chart.rows.forEach((row, i) => {
+    const length = chartValue(row.value) * 100, gap = chart.rows.length > 1 ? 0.8 : 0;
+    const part = svgEl("circle", { cx: 21, cy: 21, r: radius, class: `donut-segment ramp--${i}`,
+      "stroke-dasharray": `${Math.max(0.2, length - gap)} ${100 - Math.max(0.2, length - gap)}`, "stroke-dashoffset": 25 - start - gap / 2 });
+    part.dataset.value = String(chartValue(row.value));
+    svg.append(part);
+    start += length;
+  });
+  return [svg, el("ul", "chart-legend", ...chart.rows.map((row, i) => {
+    const item = el("li", `ramp--${i}`, hidden(el("span", "legend-swatch")), el("span", "", row.label), el("span", "report-soft", row.valueText));
     item.dataset.row = row.id;
-    if (!limited) item.dataset.value = String(chartValue(row.value));
     return item;
-  }));
+  }))];
 }
 
-function donutChart(chart) {
-  const radius = 15.915; // a circumference of 100, so lengths are percentages
-  const svg = svgEl("svg", { viewBox: "0 0 42 42", class: "chart-donut", role: "img" });
-  svg.setAttribute("aria-label", chart.mode === "exploring"
-    ? "No direction is highlighted yet. Several directions are still open."
-    : chart.rows.map((r) => `${r.label}: ${r.valueText}`).join(". "));
-  svg.append(svgEl("circle", { cx: 21, cy: 21, r: radius, class: "donut-track" }));
-  if (chart.mode !== "exploring") {
-    let start = 0;
-    chart.rows.forEach((row, i) => {
-      const length = chartValue(row.value) * 100;
-      if (length > 0) svg.append(svgEl("circle", {
-        cx: 21, cy: 21, r: radius, class: `donut-segment donut-segment--${i}`,
-        "stroke-dasharray": `${length} ${100 - length}`, "stroke-dashoffset": 25 - start,
-      }));
-      start += length;
-    });
-  }
-  const legend = el("ul", "chart-legend", ...chart.rows.map((row, i) => {
-    const item = el("li", "", el("span", `legend-swatch donut-swatch--${chart.mode === "exploring" ? "open" : i}`),
-      el("span", "chart-label", row.label), el("span", "chart-value", row.valueText));
+function radarChart(chart) {
+  const count = chart.rows.length, cx = 120, cy = 92, r = 62;
+  const at = (i, value) => { const a = (i % count) * 2 * Math.PI / count; return [cx + value * r * Math.sin(a), cy - value * r * Math.cos(a)].map((n) => Number(n.toFixed(2))); };
+  const points = (list) => list.map((p) => p.join(",")).join(" ");
+  const known = (i) => chart.rows[i % count].value !== null;
+  const svg = svgEl("svg", { viewBox: "0 0 240 184", class: "chart-radar", role: "group" });
+  // Filled only between two neighbouring results, so a skipped kind of thinking is a gap and not a zero.
+  chart.rows.forEach((row, i) => { if (known(i) && known(i + 1)) svg.append(svgEl("polygon", { points: points([[cx, cy], at(i, chartValue(row.value)), at(i + 1, chartValue(chart.rows[(i + 1) % count].value))]), class: "radar-fill" })); });
+  for (const level of [0.5, 1]) svg.append(svgEl("polygon", { points: points(chart.rows.map((_, i) => at(i, level))), class: "radar-grid" }));
+  chart.rows.forEach((_, i) => { const [x2, y2] = at(i, 1); svg.append(svgEl("line", { x1: cx, y1: cy, x2, y2, class: known(i) ? "radar-grid" : "radar-grid radar-grid--open" })); });
+  chart.rows.forEach((row, i) => { if (known(i) && known(i + 1)) { const [x1, y1] = at(i, chartValue(row.value)), [x2, y2] = at(i + 1, chartValue(chart.rows[(i + 1) % count].value)); svg.append(svgEl("line", { x1, y1, x2, y2, class: "radar-edge" })); } });
+  chart.rows.forEach((row, i) => {
+    const [ex, ey] = at(i, 1), side = Math.sin(i * 2 * Math.PI / count);
+    if (row.used) svg.append(svgEl("circle", { cx: ex, cy: ey, r: 6, class: "radar-used" }));
+    if (known(i)) { const [x, y] = at(i, chartValue(row.value)); const dot = svgEl("circle", { cx: x, cy: y, r: 3.4, class: "radar-dot" }); dot.dataset.value = String(chartValue(row.value)); svg.append(dot); }
+    const label = svgEl("text", { x: ex + (Math.abs(side) < 0.01 ? 0 : side > 0 ? 8 : -8), y: ey + (Math.cos(i * 2 * Math.PI / count) < 0 ? 18 : -10),
+      "text-anchor": Math.abs(side) < 0.01 ? "middle" : side > 0 ? "start" : "end", class: "radar-label" });
+    label.textContent = row.label;
+    label.dataset.row = row.id;
+    svg.append(label);
+  });
+  return [svg];
+}
+
+function directionChart(chart) {
+  return [el("ul", "chart-bars", ...chart.rows.map((row) => {
+    const fill = el("span", row.lead ? "bar-fill bar-fill--lead" : "bar-fill");
+    fill.style.width = `${chartValue(row.value) * 100}%`;
+    const item = el("li", "", el(row.lead ? "strong" : "span", "", row.label), hidden(el("span", "bar-track", ...(row.value > 0 ? [fill] : []))), el("span", "report-soft", row.valueText));
     item.dataset.row = row.id;
-    if (row.value !== null) item.dataset.value = String(chartValue(row.value));
+    item.dataset.value = String(chartValue(row.value));
     return item;
-  }));
-  return el("div", "chart-donut-wrap", svg, legend);
+  }))];
 }
 
 function downloadReport() {

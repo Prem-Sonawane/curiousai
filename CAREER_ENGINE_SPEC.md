@@ -930,6 +930,8 @@ The student sees the parent summary first and chooses whether to share it. Sensi
 
 **As built** (`public/engine/report.mjs`, `study-direction.mjs`, `pdf.mjs`)
 
+> **Changed in the two-page report redesign.** The sections and charts listed below were replaced by a two-page layout, and ranking five careers is now optional. The badge rules did not change. See `REPORT_REDESIGN_UPDATE.md`.
+
 - The report opens with a Study Direction Summary. **Strongly Suggested** needs all of these: the interview names one direction, a linked career area has `strong` support, the student likes one of its subjects, their work style fits that area, at least 2 ranked careers connect to it, it leads the next direction by at least 10 points, no close alternative and no open contradiction. **Moderately Suggested** has real support but misses at least one of these. Otherwise there is no badge, and the report describes the student's mix of interests.
 - Only the interview decides which directions can appear. Reasoning results and ranked careers can only affect the strength of the badge. Rejected directions are removed.
 - Three charts: study-direction evidence (a donut, or a neutral ring when evidence is mixed), the top five career areas, and the six reasoning domains (correct out of answered, or "Limited responses in this area").

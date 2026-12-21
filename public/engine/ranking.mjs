@@ -1,4 +1,4 @@
-// The student's own top five, chosen from the cards shown. Their choice, not a score.
+// The careers a student chose themselves, up to five, from the cards shown. Their choice, not a score.
 
 export const RANK_COUNT = 5;
 

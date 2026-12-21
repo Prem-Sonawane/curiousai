@@ -1,32 +1,30 @@
-// Writes the report as a PDF on the student's own device: text plus simple vector charts,
+// Writes the report as a two-page A4 PDF on the student's own device: text plus vector charts,
 // with no outside library and no upload. The same report gives the same bytes, because the
 // file holds no date, author or ID.
 
 export const PDF_FILENAME = "curious-minds-career-report.pdf";
 
-const PAGE = { width: 595, height: 842, margin: 56, bottom: 64 };
+const PAGE = { width: 595, height: 842, margin: 34, top: 26, bottom: 32 };
 const CONTENT_WIDTH = PAGE.width - 2 * PAGE.margin;
-const INK = "0.110 0.110 0.094";        // #1C1C18
-const SOFT = "0.36 0.34 0.28";
-const YELLOW = "0.965 0.788 0";         // #F6C900
-const LINE = "0.910 0.863 0.659";       // #E8DCA8
-const CARD = "1 0.996 0.969";           // #FFFEF7
-const TRACK = "0.957 0.937 0.851";
-// Donut segments differ in lightness as well as colour, so they also work in grey.
-const SEGMENTS = [INK, "0.55 0.48 0.17", YELLOW, "0.80 0.75 0.55"];
-
-const STYLES = {
-  title:     { font: "F2", size: 19,   before: 0,  color: INK, keep: true },
-  section:   { font: "F2", size: 14.5, before: 26, color: INK, keep: true, rule: true },
-  heading:   { font: "F2", size: 11.5, before: 12, color: INK, keep: true },
-  label:     { font: "F1", size: 9.5,  before: 2,  color: SOFT, keep: true },
-  itemTitle: { font: "F2", size: 9.5,  before: 6,  color: SOFT, keep: true },
-  body:      { font: "F1", size: 10.5, before: 4,  color: INK },
-  item:      { font: "F1", size: 10.5, before: 3,  color: INK, indent: 14, bullet: true },
-  chartText: { font: "F1", size: 9.5,  before: 3,  color: SOFT, keep: true },
-  note:      { font: "F1", size: 9.5,  before: 24, color: SOFT },
-};
-const LEADING = 1.4;
+// A light page in both app themes, because it is meant for printing.
+const rgb = (hex) => [1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) / 255).toFixed(3)).join(" ");
+const INK = rgb("#1C1C18");
+const SOFT = rgb("#5C5747");
+const YELLOW = rgb("#F6C900");
+const PALE = rgb("#FFF1B8");
+const LINE = rgb("#E8DCA8");
+const WHITE = rgb("#FFFFFF");
+const CREAM = rgb("#FFF9E8");
+const TRACK = rgb("#D9D2B8");
+/** One colour per career area, the same as in style.css. */
+export const AREA_COLOURS = Object.freeze({
+  engineering: "#f08a24", tech_data: "#3d8bfd", natural_sci: "#35a853", health: "#e5484d", design: "#d6409f", media: "#8e6cf0",
+  business: "#c99a00", finance: "#0f9d8a", humanities: "#e0703a", law_policy: "#6478a8", skilled: "#a5713d", sport: "#1aa6c4",
+});
+// The donut goes from the most support to the least, so it uses one colour from dark to light. The
+// area colours above are too alike in places to tell apart in one ring.
+const RAMP = ["#332B0C", "#6B5711", "#A3850D", "#D9B000", "#F5DA66"].map(rgb);
+const areaColour = (id) => rgb(AREA_COLOURS[id] ?? "#8a8a78");
 
 // Character widths of the two built-in fonts, from space (32) to ~ (126), per 1000 units.
 const WIDTHS = {
@@ -40,7 +38,8 @@ const codeOf = (char) => {
   if (code >= 32 && code <= 126) return code;
   return SPECIAL[char] ?? (code >= 161 && code <= 255 ? code : 63); // 63 is "?"
 };
-const widthOf = (text, { font, size }) =>
+/** The exact printed width of a line, in points. */
+export const widthOf = (text, { font, size }) =>
   [...text].reduce((sum, c) => sum + (WIDTHS[font][codeOf(c) - 32] ?? 556), 0) * size / 1000;
 
 function wrap(text, style, width) {
@@ -96,165 +95,268 @@ function arc(cx, cy, r, from, to) {
   return parts.join(" ");
 }
 
-// ---- Elements: each has a height and draws itself at a given top y ----
+const line = (x1, y1, x2, y2, color, width = 0.6, dash = "") => `${dash ? `[${dash}] 0 d ` : ""}${color} RG ${width} w ${n(x1)} ${n(y1)} m ${n(x2)} ${n(y2)} l S${dash ? " [] 0 d" : ""}`;
+const polygon = (points, paint) => `${points.map(([x, y], i) => `${n(x)} ${n(y)} ${i ? "l" : "m"}`).join(" ")} h ${paint}`;
+const circle = (cx, cy, r, paint) => `${arc(cx, cy, r, 0, 2 * Math.PI)} h ${paint}`;
 
-function textElements(name, value, keepWithNext = false) {
-  if (!value) return [];
-  const style = STYLES[name];
-  const indent = style.indent ?? 0;
-  return wrap(value, style, CONTENT_WIDTH - indent).map((part, i, all) => {
-    const gap = i === 0 ? style.before : 0;
-    const height = style.size * LEADING + gap + (style.rule ? 8 : 0);
-    return {
-      height, gap, keep: style.keep === true || keepWithNext || (i === 0 && all.length > 1),
-      draw: (top, atPageTop) => {
-        const y = top - (atPageTop ? 0 : gap) - style.size * 1.1;
-        return [
-          ...(style.bullet && i === 0 ? [text("•", style, PAGE.margin + indent - 11, y)] : []),
-          text(part, style, PAGE.margin + indent, y),
-          ...(style.rule && i === all.length - 1 ? [rect(PAGE.margin, y - 7, 46, 3, YELLOW)] : []),
-        ];
-      },
-    };
-  });
+// ---- Boxes: { h, draw(x, top) }. Every box knows its height before anything is drawn, so
+//      the page can be checked for fit first and nothing is ever cut off. ----
+
+const LEADING = 1.32;
+const space = (h) => ({ h, draw: () => [] });
+const stack = (boxes, gap = 0) => {
+  const list = boxes.filter(Boolean);
+  return {
+    h: list.reduce((sum, b) => sum + b.h, 0) + gap * Math.max(0, list.length - 1),
+    draw(x, top) { let y = top; return list.flatMap((b) => { const ops = b.draw(x, y); y -= b.h + gap; return ops; }); },
+  };
+};
+const columns = (cells, gap) => ({ // cells: [box, width]
+  h: Math.max(...cells.map(([b]) => b.h)),
+  draw(x, top) { let at = x; return cells.flatMap(([b, w]) => { const ops = b.draw(at, top); at += w + gap; return ops; }); },
+});
+const panel = (box, w, { pad = 9, fill = WHITE, stroke = LINE, accent, minH = 0 } = {}) => {
+  const h = Math.max(minH, box.h + 2 * pad);
+  return { h, draw: (x, top) => [
+    roundRect(x, top, w, h, 7, fill, stroke), ...(accent ? [roundRect(x, top - 8, 3, h - 16, 1.5, accent)] : []), ...box.draw(x + pad, top - pad)] };
+};
+// Panels side by side, all as tall as the tallest.
+const panels = (boxes, w, gap, options = () => ({})) => {
+  const tallest = Math.max(...boxes.map((b, i) => panel(b, w, options(i)).h));
+  return columns(boxes.map((b, i) => [panel(b, w, { ...options(i), minH: tallest }), w]), gap);
+};
+
+/** Everything that draws text, at one size. scale 1 is 9 point body text. */
+function writer(scale) {
+  const s = (size) => size * scale;
+  const words = (value, { bold = false, size = 9, color = INK, indent = 0, align = "left" } = {}, w = CONTENT_WIDTH) => {
+    if (!value) return null;
+    const style = { font: bold ? "F2" : "F1", size: s(size), color };
+    const lines = wrap(value, style, w - indent);
+    const step = style.size * LEADING;
+    return { h: lines.length * step, draw: (x, top) => lines.map((l, i) =>
+      text(l, style, x + indent + (align === "center" ? (w - indent - widthOf(l, style)) / 2 : 0), top - i * step - style.size * 0.98)) };
+  };
+  const heading = (value) => {
+    const title = words(value, { bold: true, size: 11.5 });
+    return { h: title.h + 6, draw: (x, top) => [...title.draw(x, top), rect(x, top - title.h - 1, 30, 2.2, YELLOW)] };
+  };
+  // A heading with a short remark on the same line.
+  const headingRow = (value, remark, w) => {
+    const title = heading(value), side = widthOf(value, { font: "F2", size: s(11.5) }) + 14;
+    return columns([[title, side], [stack([space(s(2.5)), words(remark, { size: 8.5, color: SOFT }, w - side)]), w - side]], 0);
+  };
+  const bullet = (value, w) => {
+    const body = words(value, { indent: s(10) }, w);
+    return { h: body.h, draw: (x, top) => [text("•", { font: "F2", size: s(9), color: INK }, x + 1, top - s(9) * 0.98), ...body.draw(x, top)] };
+  };
+  const pill = (value, { size = 8.5, bold = false, fill = CREAM, stroke = LINE, color = INK } = {}) => {
+    const style = { font: bold ? "F2" : "F1", size: s(size), color };
+    const h = s(size) * 1.75, w = widthOf(value, style) + s(size) * 1.5;
+    return { h, w, draw: (x, top) => [roundRect(x, top, w, h, h / 2, fill, stroke), text(value, style, x + s(size) * 0.75, top - h / 2 - s(size) * 0.35)] };
+  };
+  return { s, words, heading, headingRow, bullet, pill };
 }
 
-function badgeElement({ direction, text: label }) {
-  const big = STYLES.heading;
-  const pill = { font: "F2", size: 10, color: INK };
-  const height = 46;
-  return [{
-    height, gap: 10, keep: true,
-    draw: (top) => {
-      const y = top - 10;
-      const pillWidth = widthOf(label, pill) + 22;
-      return [
-        roundRect(PAGE.margin, y, CONTENT_WIDTH, 34, 8, CARD, LINE),
-        text(direction, { ...big, size: 13 }, PAGE.margin + 14, y - 22),
-        roundRect(PAGE.margin + CONTENT_WIDTH - pillWidth - 10, y - 7, pillWidth, 20, 10, YELLOW, INK),
-        text(label, pill, PAGE.margin + CONTENT_WIDTH - pillWidth + 1, y - 21),
-      ];
-    },
-  }];
+// ---- Page 1 ----
+
+function verdictBox(v, { s, words, pill, bullet }) {
+  const inner = CONTENT_WIDTH - 24, gap = 18;
+  const left = inner * 0.5, right = inner - left - gap;
+  const badge = pill(v.badge, { size: 9.5, bold: true, fill: YELLOW, stroke: INK });
+  const main = columns([
+    [stack([
+      words(v.title, { size: 9.5, bold: true, color: SOFT }, left), space(3),
+      words(v.direction, { size: 18, bold: true }, left), space(5),
+      badge, space(5),
+      words(v.subjects, { size: 8.5, color: SOFT }, left), v.subjects && space(3),
+      words(v.summary, { size: 10 }, left), space(4),
+      words(v.meaning, { size: 8.5, color: SOFT }, left),
+    ]), left],
+    [stack([words(v.reasonsTitle, { bold: true, size: 9.5 }, right), space(1), ...v.reasons.map((r) => bullet(r.text, right))], s(2)), right],
+  ], gap);
+  const also = v.also && panel(stack([words(v.also.title, { bold: true, size: 9.5 }, inner - 18), words(v.also.text, {}, inner - 18)], 1), inner, { pad: 7, fill: WHITE });
+  return panel(stack([main, also], 8), CONTENT_WIDTH, { pad: 12, fill: PALE, stroke: YELLOW });
 }
 
-// Tags such as "Chosen by you", drawn as small outlined pills on one line.
-function tagsElement(tags) {
-  const style = { font: "F2", size: 8.5, color: INK };
-  return [{
-    height: 22, gap: 6, keep: true,
-    draw: (top, atPageTop) => {
-      const y = top - (atPageTop ? 0 : 6);
-      let x = PAGE.margin;
-      return tags.flatMap((tag, i) => {
-        const w = widthOf(tag, style) + 16;
-        const fill = i === 0 ? YELLOW : CARD;
-        const ops = [roundRect(x, y, w, 16, 8, fill, i === 0 ? INK : LINE), text(tag, style, x + 8, y - 11.5)];
-        x += w + 6;
-        return ops;
-      });
-    },
-  }];
+// Each question is one part of the bar, so a skipped question never looks like a wrong answer.
+function aptitudeBox(a, { s, words, heading }) {
+  const width = CONTENT_WIDTH - 24, labelW = s(158), noteW = s(118), scoreW = s(60), barH = s(9);
+  const barW = width - labelW - noteW - scoreW;
+  const bar = (row) => ({ h: s(16), draw: (x, top) => {
+    const y = top - (s(13) - barH) / 2, w = barW / row.total - 2;
+    return Array.from({ length: row.total }, (_, i) => part(x + i * (w + 2), y, w, barH, i < row.correct ? "correct" : i < row.attempted ? "wrong" : "open"));
+  } });
+  const part = (x, y, w, h, kind) => (kind === "open" ? `[2 2] 0 d ${roundRect(x, y, w, h, 2, WHITE, TRACK)} [] 0 d` : roundRect(x, y, w, h, 2, kind === "correct" ? YELLOW : TRACK, kind === "correct" ? INK : TRACK));
+  const legend = { h: s(12), draw: (x, top) => { let at = x; return a.legend.flatMap((label, i) => {
+    const style = { font: "F1", size: s(8.5), color: SOFT };
+    const ops = [part(at, top - s(1.5), 14, s(8), ["correct", "wrong", "open"][i]), text(label, style, at + 19, top - s(8.6))];
+    at += 19 + widthOf(label, style) + 16;
+    return ops;
+  }); } };
+  return panel(stack([
+    columns([[heading(a.title), s(190)], [legend, width - s(190)]], 0), space(5),
+    ...a.rows.map((row) => columns([[words(row.label, {}, labelW), labelW], [bar(row), barW + 8],
+      [words(row.valueText, { bold: true }, scoreW), scoreW], [words(row.note, { size: 8.5, color: SOFT }, noteW) ?? space(0), noteW - 8]], 0)),
+    space(4), words(a.note, { size: 8.5, color: SOFT }, width),
+  ]), CONTENT_WIDTH, { pad: 12 });
 }
 
-function barsElement(chart) {
-  const label = { font: "F2", size: 9.5, color: INK };
-  const value = { font: "F1", size: 9, color: SOFT };
-  const rowHeight = 30;
-  return chart.rows.map((row, i) => ({
-    height: rowHeight, gap: i === 0 ? 6 : 0, keep: i < chart.rows.length - 1,
-    draw: (top) => {
-      const y = top - (i === 0 ? 6 : 0);
-      const ops = [text(row.label, label, PAGE.margin, y - 11), text(row.valueText, value, PAGE.margin + CONTENT_WIDTH - widthOf(row.valueText, value), y - 11)];
-      if (row.value === null) ops.push(roundRect(PAGE.margin, y - 16, CONTENT_WIDTH, 8, 4, CARD, LINE));
-      else {
-        ops.push(roundRect(PAGE.margin, y - 16, CONTENT_WIDTH, 8, 4, TRACK));
-        if (row.value > 0) ops.push(roundRect(PAGE.margin, y - 16, Math.max(8, CONTENT_WIDTH * Math.min(1, row.value)), 8, 4, YELLOW));
-      }
-      return ops;
-    },
-  }));
+function donut(chart, w, { s, words }) {
+  const r = s(35), thick = s(15);
+  const drawn = chart.rows.filter((row) => row.value > 0);
+  const ring = { h: 2 * r + thick + 6, draw: (x, top) => {
+    const cx = x + w / 2, cy = top - r - thick / 2 - 2;
+    if (!drawn.length) return [`${s(15)} w 0 J ${LINE} RG ${arc(cx, cy, r, 0, 2 * Math.PI - 0.0001)} S`];
+    let start = 0;
+    return drawn.map((row, i) => {
+      const from = start; start += row.value * 2 * Math.PI;
+      const gap = drawn.length > 1 ? 0.025 : 0;
+      return `${n(thick)} w 0 J ${RAMP[i]} RG ${arc(cx, cy, r, from + gap, Math.max(from + gap + 0.001, start - gap))} S`;
+    });
+  } };
+  const valueW = s(48);
+  const legend = chart.rows.map((row, i) => columns([
+    [{ h: s(11), draw: (x, top) => [roundRect(x, top - s(1.8), s(7), s(7), 2, RAMP[i])] }, s(11)],
+    [words(row.label, { size: 8.5 }, w - valueW - s(11)), w - valueW - s(11)],
+    [words(row.valueText, { size: 8.5, color: SOFT }, valueW), valueW]], 0));
+  return stack([ring, ...legend], s(1.5));
 }
 
-function donutElement(chart) {
-  const r = 46, thickness = 18, legendX = PAGE.margin + 2 * r + 48;
-  const label = { font: "F2", size: 10, color: INK };
-  const value = { font: "F1", size: 9.5, color: SOFT };
-  const height = Math.max(2 * r + 34, chart.rows.length * 30 + 20);
-  return [{
-    height, gap: 8, keep: false,
-    draw: (top) => {
-      const cx = PAGE.margin + r + 12, cy = top - 8 - r - 10;
-      const ops = [`${thickness} w 0 J`];
-      const drawn = chart.rows.filter((row) => row.value > 0);
-      if (chart.mode === "exploring" || !drawn.length) {
-        ops.push(`${LINE} RG ${arc(cx, cy, r, 0, 2 * Math.PI - 0.0001)} S`);
-      } else {
-        let start = 0;
-        chart.rows.forEach((row, i) => {
-          if (!(row.value > 0)) return;
-          const end = start + row.value * 2 * Math.PI;
-          const gap = drawn.length > 1 ? 0.02 : 0;
-          ops.push(`${SEGMENTS[i % SEGMENTS.length]} RG ${arc(cx, cy, r, start + gap, Math.max(start + gap, end - gap))} S`);
-          start = end;
-        });
-      }
-      chart.rows.forEach((row, i) => {
-        const y = top - 22 - i * 30;
-        const swatch = chart.mode === "exploring" ? LINE : SEGMENTS[i % SEGMENTS.length];
-        ops.push(rect(legendX, y + 9, 10, 10, swatch), text(row.label, label, legendX + 18, y), text(row.valueText, value, legendX + 18, y - 12));
-      });
-      return ops;
-    },
-  }];
+function radar(chart, w, { s }) {
+  const r = s(47), label = { font: "F1", size: s(8.5), color: INK };
+  const count = chart.rows.length;
+  return { h: 2 * r + s(38), draw: (x, top) => {
+    const cx = x + w / 2, cy = top - r - s(19);
+    const at = (i, value) => { const a = (i % count) * 2 * Math.PI / count; return [cx + value * r * Math.sin(a), cy + value * r * Math.cos(a)]; };
+    const known = (i) => chart.rows[i % count].value !== null;
+    const wedges = chart.rows.flatMap((_, i) => (known(i) && known(i + 1) ? [[at(i, chart.rows[i].value), at(i + 1, chart.rows[(i + 1) % count].value)]] : []));
+    return [
+      ...wedges.map(([a, b]) => `${PALE} rg ${polygon([[cx, cy], a, b], "f")}`),
+      ...[0.5, 1].map((level) => `${LINE} RG 0.7 w ${polygon(chart.rows.map((_, i) => at(i, level)), "S")}`),
+      ...chart.rows.map((_, i) => line(cx, cy, ...at(i, 1), known(i) ? LINE : TRACK, 0.7, known(i) ? "" : "2 2")),
+      ...wedges.map(([a, b]) => line(...a, ...b, INK, 1.2)),
+      ...chart.rows.flatMap((row, i) => (row.used ? [`${INK} RG 1.1 w ${circle(...at(i, 1), 4.4, "S")}`] : [])),
+      ...chart.rows.flatMap((row, i) => (known(i) ? [`${YELLOW} rg ${INK} RG 0.8 w ${circle(...at(i, row.value), 2.6, "B")}`] : [])),
+      ...chart.rows.map((row, i) => {
+        const [px, py] = at(i, 1), wide = widthOf(row.label, label), a = i * 2 * Math.PI / count;
+        const side = Math.sin(a);
+        const lx = Math.abs(side) < 0.01 ? px - wide / 2 : side > 0 ? Math.min(px - s(6), x + w - wide) : Math.max(px + s(6) - wide, x);
+        const down = Math.cos(a) < 0;
+        return text(row.label, label, lx, py + (down ? -s(14) : s(8)));
+      }),
+    ];
+  } };
 }
 
-/** Returns the pages, each a list of drawing commands, plus the text of each page in order. */
+function directionBars(chart, w, { s, words }) {
+  return stack(chart.rows.map((row) => stack([
+    words(row.label, { size: 8.5, bold: row.lead }, w),
+    { h: s(9), draw: (x, top) => [roundRect(x, top - 1, w, s(7), 3, CREAM, LINE),
+      ...(row.value > 0 ? [roundRect(x, top - 1, Math.max(s(7), w * row.value), s(7), 3, row.lead ? YELLOW : TRACK, INK)] : [])] },
+    words(row.valueText, { size: 8.5, color: SOFT }, w),
+  ], 1)), s(4));
+}
+
+function chartsBox(charts, kit, extra) {
+  const { words } = kit, gap = 9, w = (CONTENT_WIDTH - 2 * gap) / 3, inner = w - 18;
+  const draw = { donut, radar, bars: directionBars };
+  const tops = charts.map((c) => stack([words(c.title, { bold: true, size: 10.5 }, inner), words(c.about, { size: 8.5, color: SOFT }, inner)], 3));
+  const top = Math.max(...tops.map((b) => b.h));
+  const plots = charts.map((c) => draw[c.kind](c, inner, kit));
+  const plot = Math.max(...plots.map((b) => b.h));
+  const boxes = charts.map((c, i) => stack([
+    { h: top + 8, draw: tops[i].draw }, // so the three drawings start level
+    { h: plot + 8 + extra, draw: (x, y) => plots[i].draw(x, y - extra / 2) },
+    words(c.reading, { bold: true, size: 8.5 }, inner)]));
+  return panels(boxes, w, gap, () => ({ pad: 9 }));
+}
+
+// ---- Page 2 ----
+
+const pairs = (list) => list.reduce((rows, item, i) => { if (i % 2) rows.at(-1).push(item); else rows.push([item]); return rows; }, []);
+
+function groupsGrid(groups, w, { words }, across) {
+  const gap = 16, cell = (w - gap * (across - 1)) / across;
+  const rows = [];
+  groups.forEach((g, i) => { if (i % across === 0) rows.push([]); rows.at(-1).push([stack([words(g.label, { bold: true, size: 8.5, color: SOFT }, cell), words(g.items.map((x) => x.text).join(" · "), {}, cell)], 0.5), cell]); });
+  return stack(rows.map((row) => columns(row, gap)), 5);
+}
+
+// One line per group: the label, then its items.
+function profileBox(p, { s, words, headingRow }) {
+  const w = CONTENT_WIDTH - 24, label = s(140);
+  const rows = p.groups.map((g) => columns([[words(g.label, { bold: true, size: 8.5, color: SOFT }, label - 6), label], [words(g.items.map((x) => x.text).join(" · "), {}, w - label), w - label]], 0));
+  return panel(stack([headingRow(p.title, p.intro, w), stack(rows, 2.5)], 5), CONTENT_WIDTH, { pad: 10 });
+}
+
+const aspirationsBox = (a, kit) => a && panel(stack([
+  kit.headingRow(a.title, a.note, CONTENT_WIDTH - 24), groupsGrid(a.groups, CONTENT_WIDTH - 24, kit, a.groups.length)], 4), CONTENT_WIDTH, { pad: 10, fill: PALE, stroke: YELLOW });
+
+function careersBox(c, kit) {
+  const { s, words, headingRow } = kit, gap = 9, w = (CONTENT_WIDTH - gap) / 2, inner = w - 22;
+  const card = (career) => stack([
+    { h: s(11.5), draw: (x, top) => [roundRect(x, top - s(2), s(7), s(7), 2, areaColour(career.areaId)), text(career.area, { font: "F1", size: s(8.5), color: SOFT }, x + s(11), top - s(8.4))] },
+    words(career.title, { bold: true, size: 11 }, inner),
+    words(career.summary, {}, inner),
+    words(career.reason, { bold: true, size: 8.3 }, inner),
+    words(career.note, { size: 8.5, color: SOFT }, inner),
+  ], 1);
+  return stack([headingRow(c.title, c.intro, CONTENT_WIDTH), space(5),
+    stack(pairs(c.cards).map((row) => panels(row.map(card), w, gap, (i) => ({ pad: 7.5, accent: areaColour(row[i].areaId) }))), 6),
+    c.choices && space(5), words(c.choices, { bold: true })]);
+}
+
+function stepsBox(steps, kit) {
+  const { s, words, headingRow } = kit, gap = 16, w = (CONTENT_WIDTH - 24 - gap) / 2, indent = s(20);
+  const step = ({ title, text: body }, i) => {
+    const copy = stack([words(title, { bold: true }, w - indent), words(body, {}, w - indent)], 1);
+    return { h: copy.h, draw: (x, top) => [`${YELLOW} rg ${INK} RG 0.8 w ${circle(x + s(6.5), top - s(8), s(5), "B")}`, ...copy.draw(x + indent, top)] };
+  };
+  return panel(stack([headingRow(steps.title, steps.intro, CONTENT_WIDTH - 24),
+    ...pairs(steps.items.map(step)).map((row) => columns(row.map((b) => [b, w]), gap))], 5), CONTENT_WIDTH, { pad: 10 });
+}
+
+// ---- Fitting: exactly two pages, at the largest text size that fits ----
+
+const SCALES = [1.1, 1.08, 1.06, 1.04, 1.02, 1, 0.98, 0.96, 0.94, 0.92, 0.9];
+const ROOM = PAGE.height - PAGE.top - PAGE.bottom;
+const MIN_GAP = 9, MAX_GAP = 18;
+
+const masthead = (report, one, { words }) => columns([
+  [stack([words(report.brand, { bold: true, size: 9, color: SOFT }, 290), words(report.title, { bold: true, size: 17 }, 290)], 0), 290],
+  [stack([space(12), words(report.intro, { size: 8.5, color: SOFT }, CONTENT_WIDTH - 290), words(one.title, { bold: true, size: 9 }, CONTENT_WIDTH - 290)], 1), CONTENT_WIDTH - 290]], 0);
+
+function pageBoxes(report, kit, extra = 0) {
+  const { words } = kit, [one, two] = report.pages;
+  return [
+    [masthead(report, one, kit),
+      verdictBox(one.verdict, kit), aptitudeBox(one.aptitude, kit), chartsBox(one.charts, kit, extra)],
+    [words(two.title, { bold: true, size: 14 }), profileBox(two.profile, kit), aspirationsBox(two.aspirations, kit), careersBox(two.careers, kit), stepsBox(two.steps, kit),
+      words(report.disclaimer, { size: 8.5, color: SOFT })],
+  ].map((boxes) => boxes.filter(Boolean));
+}
+const heightOf = (boxes) => boxes.reduce((sum, b) => sum + b.h, 0) + MIN_GAP * (boxes.length - 1);
+
+/**
+ * Returns { scale, pages }: two lists of drawing commands. If the text does not fit even at the
+ * smallest readable size it throws, so a page is never cut off and there is never a third one.
+ */
 export function layoutReport(report) {
-  const elements = [];
-  const add = (...items) => elements.push(...items);
-  add(...textElements("title", report.title));
-  for (const p of [report.intro].flat()) add(...textElements("body", p));
-  for (const section of report.sections) {
-    add(...textElements("section", section.title));
-    if (section.badge) add(...badgeElement(section.badge));
-    for (const p of [section.intro ?? []].flat()) add(...textElements("body", p, Boolean(section.chart))); // stays with its chart
-    if (section.chart) {
-      add(...textElements("heading", section.chart.title), ...textElements("chartText", section.chart.caption));
-      add(...(section.chart.kind === "donut" ? donutElement(section.chart) : barsElement(section.chart)));
-    }
-    for (const block of section.blocks) {
-      add(...textElements("heading", block.heading));
-      add(...textElements("label", block.label));
-      if (block.tags?.length) add(...tagsElement(block.tags));
-      for (const p of block.paragraphs ?? []) add(...textElements("body", p));
-      add(...textElements("itemTitle", block.itemsTitle));
-      const items = block.items ?? [];
-      items.forEach((item, i) => add(...textElements("item", typeof item === "string" ? item : item.text, i === items.length - 2)));
-    }
-  }
-  add(...textElements("note", report.disclaimer));
-
-  const pages = [[]];
-  let y = PAGE.height - PAGE.margin;
-  elements.forEach((el, i) => {
-    // Keep an element with the ones after it that it belongs to, such as a heading and its first line.
-    let needed = el.height;
-    for (let j = i; elements[j].keep && elements[j + 1]; j++) needed += elements[j + 1].height;
-    if (y - Math.min(needed, PAGE.height - PAGE.margin - PAGE.bottom) < PAGE.bottom && pages.at(-1).length) {
-      pages.push([]);
-      y = PAGE.height - PAGE.margin;
-    }
-    const atTop = pages.at(-1).length === 0;
-    pages.at(-1).push(...el.draw(y, atTop));
-    y -= atTop ? el.height - el.gap : el.height;
+  const scale = SCALES.find((x) => pageBoxes(report, writer(x)).every((boxes) => heightOf(boxes) <= ROOM));
+  if (!scale) throw Object.assign(new Error("The report does not fit on two pages"), { code: "TOO_LONG" });
+  const kit = writer(scale);
+  const spare = ROOM - heightOf(pageBoxes(report, kit)[0]) - 3 * (MAX_GAP - MIN_GAP);
+  const pages = pageBoxes(report, kit, Math.min(60, Math.max(0, spare))).map((boxes) => {
+    const gap = Math.min(MAX_GAP, MIN_GAP + (ROOM - heightOf(boxes)) / (boxes.length - 1));
+    return [rect(0, PAGE.height, PAGE.width, PAGE.height, CREAM), rect(0, PAGE.height, PAGE.width, 6, YELLOW), ...stack(boxes, gap).draw(PAGE.margin, PAGE.height - PAGE.top)];
   });
-  return pages;
+  return { scale, pages };
 }
 
 /** Returns the PDF file as bytes. */
 export function createReportPdf(report) {
-  const pages = layoutReport(report);
+  const { pages } = layoutReport(report);
   const footer = { font: "F1", size: 8.5, color: SOFT };
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R /Lang (en-IN) /ViewerPreferences << /DisplayDocTitle true >> >>",
@@ -264,7 +366,7 @@ export function createReportPdf(report) {
     `<< /Title (${escape(report.title)}) >>`,
   ];
   pages.forEach((ops, i) => {
-    const content = [...ops, rect(PAGE.margin, 46, CONTENT_WIDTH, 0.6, LINE), text(`Page ${i + 1} of ${pages.length}`, footer, PAGE.margin, 34)].join("\n");
+    const content = [...ops, text(`Page ${i + 1} of ${pages.length}`, footer, PAGE.margin, 17)].join("\n");
     objects.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE.width} ${PAGE.height}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${7 + i * 2} 0 R >>`,
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,

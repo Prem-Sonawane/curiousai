@@ -60,9 +60,9 @@ The career cards are chosen in `select-cards.mjs`, worded in `exploration.mjs`, 
 
 ### The report and PDF
 
-`report.mjs` builds one report object from the profile and the five ranked careers, including the data for its three charts. The dashboard draws it with small local SVG charts, and `pdf.mjs` writes the same object as a PDF with vector charts, so the two always match. Nothing is uploaded or saved, and neither contains the student's name or contact details. The PDF writer supports English text only.
+`report.mjs` builds one two-page report object from the profile, including the data for the aptitude graph and three charts. Careers the student chose (none to five) are optional. The page draws the object with small local SVG charts, and `pdf.mjs` writes the same object as a PDF of exactly two A4 pages, so the two always match. If the text cannot fit at a readable size, `pdf.mjs` throws instead of cutting anything off. See `REPORT_REDESIGN_UPDATE.md`. Nothing is uploaded or saved, and neither contains the student's name or contact details. A role model is named only if they are on the fixed list in `aspirations.mjs`. The PDF writer supports English text only.
 
-The study-direction badge ("Strongly Suggested", "Moderately Suggested" or none) and all its thresholds are in `study-direction.mjs`. Admins can still open reports stored by the older version, without their adverts or PDF.
+The study-direction badge ("Strongly Suggested", "Moderately Suggested", or "Still Exploring" when there is none) and all its thresholds are in `study-direction.mjs`. Admins can still open reports stored by the older version, without their adverts or PDF.
 
 Run all tests with `npm test`.
 

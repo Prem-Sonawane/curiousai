@@ -223,13 +223,18 @@ test("names of people the student knows, and their own words, are never kept", (
   assert.deepEqual(r.profile.aspirations.map((a) => [a.type, a.qualities]), [["known_person", ["helping"]]]);
 });
 
-test("the report lists admired qualities but not the person", () => {
+test("the report names a listed public figure, but never anyone else", () => {
+  const private_ = student(design, type("I admire my uncle Zubin Qureshi"), pick({ admire: ["creativity"], similar: ["no"] }));
+  const other = JSON.stringify(buildReport({ profile: { ...private_.profile, aptitude: { status: "skipped", domains: {} } }, ruledOut: private_.ruledOut }));
+  assert.match(other, /Someone you know/);
+  assert.doesNotMatch(other, /Zubin|Qureshi|uncle/i);
+
   const r = student(design, type("Shah Rukh Khan"), pick({ admire: ["creativity"], similar: ["no"] }));
   const data = { profile: { ...r.profile, aptitude: { status: "skipped", domains: {} } }, ruledOut: r.ruledOut };
   const report = buildReport({ ...data, rankedIds: cardsOf(r).slice(0, 5).map((c) => c.careerId) });
-  assert.match(reportText(report).join("\n"), /What inspires you\nCreativity/);
+  assert.match(reportText(report).join("\n"), /Who inspires you\nShah Rukh Khan\nWhat you admire\nCreativity/);
   assert.match(JSON.stringify(report), /aspiration:creativity/);
-  assert.doesNotMatch(JSON.stringify(report), /Shah Rukh|not sure about who/i);
+  assert.doesNotMatch(JSON.stringify(report), /not sure about who/i);
 });
 
 test("stored aspirations are checked, and their areas are worked out again", () => {

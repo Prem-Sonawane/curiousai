@@ -42,6 +42,7 @@ export const DIRECTION_NAMES = Object.freeze({
 export const BADGES = Object.freeze({ strong: "Strongly Suggested", moderate: "Moderately Suggested" });
 
 const SCIENCE_STREAMS = ["PCM", "PCB"];
+const COUNT_WORDS = ["", "one", "two", "three", "four", "five"]; // a student may choose up to five careers
 const RULES = DIRECTION_RULES;
 
 // How an interest is described when the evidence is mixed.
@@ -67,7 +68,8 @@ const isScienceArea = (clusterId) => isScienceCareer({ clusterId, streamTags: []
  *   alternativeReasons: [{ id, text }],
  *   mixText,                                  // used when the state is "mixed"
  *   rejectedScience,
- *   segments: [{ id, share }]                 // current evidence for the donut, rejected directions removed
+ *   areaIds, alternativeAreaIds,              // the career areas behind each direction
+ *   comparison: [{ id, fit }]                 // the interview's fit for each direction not rejected, for the chart
  * }
  */
 export function recommendStudyDirection(profile, { ruledOut = {}, rankedIds = [] } = {}) {
@@ -85,15 +87,13 @@ export function recommendStudyDirection(profile, { ruledOut = {}, rankedIds = []
   const full = scoreStreams({ ...profile, sessionId: seed }).streamScores;
   const fitOf = (stream) => full.find((s) => s.streamId === stream).fit;
   const shown = STREAMS.filter((s) => !(rejectedScience && SCIENCE_STREAMS.includes(s)));
-  const evidence = shown.map((id) => Math.max(0, fitOf(id) - 50));
-  const total = evidence.reduce((a, b) => a + b, 0);
-  const segments = shown.map((id, i) => ({ id, share: total ? evidence[i] / total : 0 }));
 
   // Which directions can be named, and which one comes first, is decided by the interview alone.
   const interview = scoreStreams(interviewOnly);
   const interviewFit = (stream) => interview.streamScores.find((s) => s.streamId === stream).fit;
   const named = interview.streamOutcome.streams.filter(allowed).sort((a, b) => interviewFit(b) - interviewFit(a));
-  const base = { rejectedScience, segments, reasons: [], alternativeReasons: [], alternative: null };
+  const comparison = shown.map((id) => ({ id, fit: interviewFit(id) }));
+  const base = { rejectedScience, comparison, areaIds: [], alternativeAreaIds: [], reasons: [], alternativeReasons: [], alternative: null };
   if (!named.length) {
     return { ...base, state: "mixed", badge: null, primary: null, mixText: mixDescription(input, areas) };
   }
@@ -123,7 +123,9 @@ export function recommendStudyDirection(profile, { ruledOut = {}, rankedIds = []
     state: strong ? "strong" : "moderate",
     badge: strong ? BADGES.strong : BADGES.moderate,
     primary, alternative, mixText: "",
-    reasons: reasonsFor(primary, { input, linked: linkedAreas(primary), likedSubjects, aligned, styleArea: styleFits ? strongArea : null, aspired }),
+    areaIds: linkedAreas(primary).map((c) => c.clusterId),
+    alternativeAreaIds: alternative ? linkedAreas(alternative).map((c) => c.clusterId) : [],
+    reasons: reasonsFor(primary, { input, linked: linkedAreas(primary), likedSubjects, aligned, chosen: rankedIds.length, styleArea: styleFits ? strongArea : null, aspired }),
     alternativeReasons: alternative ? reasonsFor(alternative, {
       input, linked: linkedAreas(alternative), aligned: 0, styleArea: null,
       likedSubjects: Object.keys(STREAM_SUBJECT_WEIGHTS[alternative]).filter((s) => (input.values.subject[s] ?? 0) >= RULES.likedSubject),
@@ -131,7 +133,7 @@ export function recommendStudyDirection(profile, { ruledOut = {}, rankedIds = []
   };
 }
 
-function reasonsFor(stream, { input, linked, likedSubjects, aligned, styleArea, aspired = new Map() }) {
+function reasonsFor(stream, { input, linked, likedSubjects, aligned, chosen = 0, styleArea, aspired = new Map() }) {
   const reasons = [];
   if (linked.length) {
     reasons.push({
@@ -145,7 +147,8 @@ function reasonsFor(stream, { input, linked, likedSubjects, aligned, styleArea, 
       .filter(([id, w]) => w * (input.values.style[id] ?? 0) > 0).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))[0] ?? [];
     if (style) reasons.push({ id: `style:${style}`, text: `You like ${STYLE_LABELS[style][input.values.style[style] > 0 ? 0 : 1]}, which suits this kind of work.` });
   }
-  if (aligned) reasons.push({ id: `ranked:${aligned}`, text: `${aligned} of the five careers you chose connect${aligned === 1 ? "s" : ""} to this direction.` });
+  if (aligned) reasons.push({ id: `ranked:${aligned}`, text: chosen === 1 ? "The career you chose connects to this direction."
+    : `${aligned} of the ${COUNT_WORDS[chosen]} careers you chose connect${aligned === 1 ? "s" : ""} to this direction.` });
   // Supporting only: listed after the interview reasons, never on its own.
   const inspired = linked.map((c) => aspired.get(c.clusterId)).find(Boolean);
   if (reasons.length && inspired) {

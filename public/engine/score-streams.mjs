@@ -6,8 +6,8 @@ import { STREAMS } from "./vocabulary.mjs";
 import { tidy, toEngineInput } from "./profile.mjs";
 import { clusterSignal, rankByFit, scoreClusters, toFit } from "./score-clusters.mjs";
 
-const EXPLORING_BELOW = 57;
-const LEANING_FROM = 62;
+export const EXPLORING_BELOW = 57;
+export const LEANING_FROM = 62;
 const NEAR_POINTS = 6;
 const PCMB_FROM = 60;
 const PCMB_GAP = 8;
