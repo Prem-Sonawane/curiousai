@@ -76,17 +76,17 @@ const VAGUE = ["yes", "no", "ok", "okay", "hmm", "nothing", "nothing much", "stu
 const FILLER = ["i", "im", "just", "um", "umm", "uh", "my", "on", "phone", "mobile", "reels", "instagram", "youtube", "scrolling", "sleep", "sleeping", "tv"];
 
 // Lower case, letters and numbers only, single spaces, padded so whole words can be matched.
-function normalise(text) {
+export function normalise(text) {
   const plain = text.toLowerCase().replace(/['’]/g, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
   return ` ${plain} `;
 }
 
-const has = (padded, word) => (word.endsWith("*") ? padded.includes(` ${word.slice(0, -1)}`) : padded.includes(` ${word} `));
-const hasAny = (padded, words) => words.some((w) => has(padded, w));
+export const has = (padded, word) => (word.endsWith("*") ? padded.includes(` ${word.slice(0, -1)}`) : padded.includes(` ${word} `));
+export const hasAny = (padded, words) => words.some((w) => has(padded, w));
 
 // Splits text into clauses with a direction. A feeling carries on through a list:
 // in "I hate maths and physics, but love art", only art is positive.
-function clauses(text) {
+export function clauses(text) {
   const result = [];
   const subjectPhrases = [["computer science", "computer"], ["social science", "sst"], ["political science", "civics"]];
   for (const sentence of text.split(/[.;!?\n।]+|\b(?:but|however|lekin|magar)\b/i)) {

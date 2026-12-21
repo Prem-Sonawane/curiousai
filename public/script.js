@@ -42,7 +42,7 @@ const IS_LOCAL_DEV = ["localhost", "127.0.0.1"].includes(window.location.hostnam
 /* ═══ STATE ═══════════════════════════════════════════════ */
 const S = {
   name:"", age:"", phone:"", email:"", city:"", theme:"dark",
-  convDone:false, careerProfile:null, ruledOut:null, cardRuledOut:null, rankedCareerIds:null,
+  convDone:false, careerProfile:null, ruledOut:null, cardRuledOut:null, rankedCareerIds:null, savedCareerIds:[],
   scores:{ numerical:0, logical:0, verbal:0, abstract:0, dataInt:0 },
   pool:[], ranked:[],
   reportData:null, charts:{},
@@ -841,6 +841,16 @@ function showInterviewSummary() {
     finishConversation();
   }, { once: true });
 
+  // Only the answer about role models can be changed here. It is kept apart from the scored answers.
+  const change = el("button", "chip chip-quiet", "Change who or what inspires me");
+  change.id = "btnChangeInspiration";
+  change.addEventListener("click", () => {
+    if (!interview.reviseAspirations()) return;
+    document.querySelector(".interview-summary")?.remove();
+    document.getElementById("chatOptions").replaceChildren();
+    askNextQuestion();
+  }, { once: true });
+
   const list = (items) => el("ul", "", ...items.map((item) => el("li", "", item)));
   const feed = document.getElementById("chatFeed");
   const card = feed.appendChild(el("div", "interview-summary",
@@ -849,7 +859,7 @@ function showInterviewSummary() {
     el("h4", "", "What is still open"),
     list(result.summary.unclear),
     el("p", "", "This is a summary, not a result or a recommendation. People change, and so can this.")));
-  document.getElementById("chatOptions").replaceChildren(next);
+  document.getElementById("chatOptions").replaceChildren(el("div", "chip-row chip-actions", change, next));
   feed.scrollTop = card.offsetTop - feed.offsetTop; // start reading from the top
 }
 
@@ -1044,8 +1054,9 @@ function finishActivity() {
    public/engine/ chooses the careers and writes every line from local content.
    No AI, no scores and no streams. Choices last only until the page is closed.
 ═══════════════════════════════════════════════════════════ */
-let exploration = null;   // { mode, intro, cards }
+let exploration = null;   // { mode, intro, cards, more }
 let ranking = null;
+let saved = null;
 
 function startExploration({ includeAvoided = false } = {}) {
   revealSection("sec-professions");
@@ -1054,7 +1065,9 @@ function startExploration({ includeAvoided = false } = {}) {
   try {
     exploration = interviewEngine.buildExploration(S.careerProfile, { ruledOut });
     S.cardRuledOut = ruledOut;
-    ranking = interviewEngine.createRanking(exploration.cards.map((c) => c.id));
+    const ids = allCareers().map((c) => c.id);
+    ranking = interviewEngine.createRanking(ids);
+    saved = interviewEngine.createSaved(ids, S.savedCareerIds);
   } catch (err) {
     console.error("Career cards failed:", err);
     showExplorationProblem(err.code === "TOO_FEW");
@@ -1063,7 +1076,20 @@ function startExploration({ includeAvoided = false } = {}) {
   showExplorePanel("exploreChoose");
   document.getElementById("exploreIntro").replaceChildren(...exploration.intro.map((line) => el("p", "", line)));
   document.getElementById("exploreGrid").replaceChildren(...exploration.cards.map(careerCard));
+  document.getElementById("btnMoreCareers").classList.toggle("hidden", !exploration.more.length);
   renderRanking("");
+  renderSaved();
+}
+
+const allCareers = () => [...exploration.cards, ...exploration.more];
+
+function showMoreCareers() {
+  const cards = exploration.more.map(careerCard);
+  document.getElementById("exploreGrid").append(...cards);
+  document.getElementById("btnMoreCareers").classList.add("hidden");
+  renderRanking("");
+  renderSaved();
+  cards[0]?.querySelector(".explore-open").focus();
 }
 
 function showExplorePanel(id) {
@@ -1078,35 +1104,108 @@ function showExplorationProblem(tooFew) {
   document.getElementById("exploreProblem").replaceChildren(
     el("h3", "", tooFew ? "There are not enough careers left to show" : "We could not prepare your cards"),
     el("p", "", tooFew
-      ? "You asked to avoid many areas, so fewer than eight careers are left. You can include those areas again, just to compare."
+      ? "You asked to avoid many areas, so fewer than six careers are left. You can include those areas again, just to compare."
       : "Something went wrong on our side. Your answers are still here, so please try again."),
     button);
   showExplorePanel("exploreProblem");
 }
 
-function careerCard(career) {
-  const list = (items) => el("ul", "", ...items.map((item) => el("li", "", item)));
-  const button = el("button", "explore-pick");
+// The picture and colour for each career area. The colours are in style.css.
+const AREA_ICONS = {
+  engineering: "⚙️", tech_data: "💻", natural_sci: "🌿", health: "🩺", design: "🎨", media: "🎬",
+  business: "🏪", finance: "📊", humanities: "🤝", law_policy: "⚖️", skilled: "🛠️", sport: "🏅",
+};
+const areaClass = (career) => (Object.hasOwn(AREA_ICONS, career.areaId) ? `area--${career.areaId}` : "area--other");
+const areaTag = (career) => {
+  const icon = el("span", "explore-icon", AREA_ICONS[career.areaId] ?? "✦");
+  icon.setAttribute("aria-hidden", "true");
+  return el("div", "explore-area", icon, el("span", "", career.area));
+};
+
+function careerButton(className, text, run) {
+  const button = el("button", className, text);
   button.type = "button";
-  button.addEventListener("click", () => pickCareer(career.id));
+  button.addEventListener("click", run);
+  return button;
+}
+const saveButton = (career) => careerButton("explore-save", "♡", () => saveCareer(career.id));
+const pickButton = (career) => careerButton("explore-pick", "", () => pickCareer(career.id));
+
+// A short card. Everything else is in the detailed view.
+function careerCard(career) {
   const heading = el("h3", "", career.title);
   heading.id = `career-${career.id}`;
-  const card = el("article", "explore-card",
-    el("div", "explore-label", career.label),
+  const open = careerButton("explore-open", "Explore Career", () => openCareer(career.id));
+  open.setAttribute("aria-label", `Explore Career: ${career.title}`);
+  open.setAttribute("aria-haspopup", "dialog");
+  const card = el("article", `explore-card ${areaClass(career)}`,
+    el("div", "explore-top", areaTag(career), saveButton(career)),
     heading,
-    el("div", "explore-area", career.area),
-    el("p", "", career.description),
-    el("h4", "", career.reasonsTitle), list(career.reasons),
-    el("h4", "", "Useful skills to explore"), el("p", "", career.skills.join(" · ")),
-    el("h4", "", "What you could explore after Class 10"), list(career.next),
-    ...(career.note ? [el("p", "explore-note", career.note)] : []),
-    button);
+    el("p", "explore-summary", career.summary),
+    el("p", "explore-reason", el("strong", "", career.reasonsTitle), career.reason),
+    el("div", "explore-actions", open, pickButton(career)));
   card.dataset.career = career.id;
   card.setAttribute("aria-labelledby", heading.id);
   return card;
 }
 
-const careerTitle = (id) => exploration.cards.find((c) => c.id === id).title;
+// The detailed view. A native dialog, so the keyboard stays inside it and Escape closes it.
+function openCareer(id) {
+  const dialog = document.getElementById("careerDialog");
+  dialog.replaceChildren(careerDetail(allCareers().find((c) => c.id === id)));
+  dialog.dataset.career = id;
+  renderRanking("");
+  renderSaved();
+  if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
+  document.getElementById("careerDialogTitle").focus({ preventScroll: true });
+}
+const closeCareer = () => document.getElementById("careerDialog").close();
+
+function careerDetail(career) {
+  const list = (items, tag = "ul", className = "") => el(tag, className, ...items.map((item) => el("li", "", item)));
+  const part = (title, ...content) => el("section", "detail-part", el("h4", "", title), ...content);
+  const title = el("h3", "", career.title);
+  title.id = "careerDialogTitle";
+  title.tabIndex = -1;
+  const close = careerButton("detail-close", "✕", closeCareer);
+  close.setAttribute("aria-label", "Close");
+  return el("div", `career-detail ${areaClass(career)}`,
+    el("div", "explore-top", areaTag(career), close),
+    title,
+    part("What people in this career do", el("p", "", career.description), ...(career.note ? [el("p", "explore-note", career.note)] : [])),
+    part(career.reasonsTitle, list(career.reasons)),
+    el("div", "detail-columns",
+      part("Skills involved", list(career.skills, "ul", "detail-tags")),
+      part("School subjects that connect", list(career.subjects, "ul", "detail-tags"))),
+    part("How people often get there", list(career.pathway, "ol")),
+    part("Where people work", list(career.workplaces)),
+    part("What you could do now", list(career.next)),
+    el("p", "detail-note", "This is general information to help you explore. Check subject and course rules with your school."),
+    el("div", "detail-actions", saveButton(career), pickButton(career), careerButton("explore-open", "Back to careers", closeCareer)));
+}
+
+function saveCareer(id) {
+  const result = saved.toggle(id);
+  S.savedCareerIds = saved.ids();
+  renderSaved();
+  document.getElementById("rankStatus").textContent = result === "saved" ? `${careerTitle(id)} saved.` : `${careerTitle(id)} is no longer saved.`;
+}
+
+function renderSaved() {
+  document.querySelectorAll(".explore-save").forEach((button) => {
+    const id = button.closest("[data-career]").dataset.career;
+    const on = saved.has(id);
+    button.textContent = on ? "♥" : "♡";
+    button.setAttribute("aria-pressed", String(on));
+    button.setAttribute("aria-label", `${on ? "Saved" : "Save"}: ${careerTitle(id)}`);
+  });
+  const ids = saved.ids();
+  document.getElementById("savedEmpty").classList.toggle("hidden", ids.length > 0);
+  document.getElementById("savedList").replaceChildren(...ids.map((id) => el("li", "", careerButton("saved-item", careerTitle(id), () => openCareer(id)))));
+}
+
+const careerTitle = (id) => allCareers().find((c) => c.id === id).title;
 
 function pickCareer(id) {
   const result = ranking.toggle(id);
@@ -1121,13 +1220,14 @@ function pickCareer(id) {
 function renderRanking(message) {
   const ids = ranking.ids();
   const total = interviewEngine.RANK_COUNT;
-  document.querySelectorAll(".explore-card").forEach((card) => {
+  // The cards, and the detailed view if it is open.
+  document.querySelectorAll(".explore-pick").forEach((button) => {
+    const card = button.closest("[data-career]");
     const place = ids.indexOf(card.dataset.career) + 1;
-    const button = card.querySelector(".explore-pick");
     card.classList.toggle("selected", place > 0);
-    button.textContent = place ? `Number ${place} in your top five. Remove`
-      : ids.length >= total ? "You have five. Remove one to add this" : "Add to my top five";
-    button.setAttribute("aria-label", `${button.textContent}: ${careerTitle(card.dataset.career)}`);
+    button.textContent = place ? `Number ${place} ✓` : ids.length >= total ? "Top five is full" : "+ Top five";
+    button.setAttribute("aria-label", `${place ? `Number ${place} in your top five. Remove`
+      : ids.length >= total ? "You have five. Remove one to add this" : "Add to my top five"}: ${careerTitle(card.dataset.career)}`);
     button.setAttribute("aria-pressed", String(place > 0));
     button.classList.toggle("is-full", !place && ids.length >= total);
   });
@@ -1691,6 +1791,11 @@ document.addEventListener("DOMContentLoaded",()=>{
   document.getElementById("aptNext").addEventListener("click", () => moveActivity("next"));
 
   document.getElementById("btnRankContinue").addEventListener("click", finishExploration);
+  document.getElementById("btnMoreCareers").addEventListener("click", showMoreCareers);
+  // A click on the dark area around the detailed view closes it.
+  document.getElementById("careerDialog").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeCareer(); });
+  // Left empty, so nothing from an earlier set of cards stays behind.
+  document.getElementById("careerDialog").addEventListener("close", (e) => { if (!e.currentTarget.open) e.currentTarget.replaceChildren(); });
   document.getElementById("btnRankReset").addEventListener("click", () => {
     ranking.reset();
     renderRanking("Your list is empty again.");

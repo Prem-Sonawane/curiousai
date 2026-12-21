@@ -2,6 +2,23 @@
 
 export const RANK_COUNT = 5;
 
+// Careers a student wants to come back to. Kept apart from the ranking on purpose: nothing in
+// the engine reads it, so saving a career cannot change a score, a card or the report.
+export function createSaved(cardIds, already = []) {
+  let saved = already.filter((id) => cardIds.includes(id));
+  return {
+    ids: () => [...saved],
+    has: (id) => saved.includes(id),
+    /** Returns "saved", "removed" or "unknown". */
+    toggle(id) {
+      if (!cardIds.includes(id)) return "unknown";
+      if (saved.includes(id)) { saved = saved.filter((x) => x !== id); return "removed"; }
+      saved.push(id);
+      return "saved";
+    },
+  };
+}
+
 export function createRanking(cardIds) {
   let ranked = [];
   return {

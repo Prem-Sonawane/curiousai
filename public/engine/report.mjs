@@ -11,10 +11,12 @@
 //   block   = { heading, label, paragraphs, itemsTitle, items, tags }   // all optional
 //   item    = text, or { id, text } where the ID says which evidence it came from
 //
-// Never included: name, phone, email, city, account ID, family expectations, typed words.
+// Never included: name, phone, email, city, account ID, family expectations, typed words, or the
+// role models a student named. Only the qualities they admire are listed.
 
 import { APTITUDES } from "./vocabulary.mjs";
 import { CAREER_BY_ID } from "./careers.mjs";
+import { QUALITIES } from "./aspirations.mjs";
 import { CAREER_CONTENT } from "./career-content.mjs";
 import { AREA_LABELS, INTEREST_LABELS, MOTIVATION_LABELS, STRENGTH_LABELS, STYLE_LABELS, SUBJECT_LABELS } from "./labels.mjs";
 import { CORE_QUESTIONS, PROBES } from "./questions.mjs";
@@ -63,7 +65,8 @@ export function buildReport({ profile, ruledOut, cardRuledOut, rankedIds } = {})
   if (!Array.isArray(rankedIds) || new Set(rankedIds).size !== RANK_COUNT || rankedIds.length !== RANK_COUNT) invalid("five careers are needed");
 
   const no = ruledOut ?? {};
-  const cards = new Map(buildExploration(profile, { ruledOut: cardRuledOut ?? no }).cards.map((c) => [c.id, c]));
+  const explored = buildExploration(profile, { ruledOut: cardRuledOut ?? no });
+  const cards = new Map([...explored.cards, ...explored.more].map((c) => [c.id, c]));
   if (!rankedIds.every((id) => cards.has(id))) invalid("a ranked career was not on a card");
 
   const seed = answerFingerprint(profile);
@@ -170,6 +173,8 @@ function aboutYou({ profile, input, solid }) {
       ...sorted("motivation", MOTIVATION_LABELS, (v) => v > 0).map((id) => item(`motivation:${id}`, first(MOTIVATION_LABELS[id]))),
       ...(profile.lifestyle?.steadyIncomeImportant === true ? [item("lifestyle:income", "A steady income")] : []),
     ]],
+    ["What inspires you", [...new Set(input.aspirations.filter((a) => a.influence !== "family").flatMap((a) => a.qualities))]
+      .slice(0, 4).map((id) => item(`aspiration:${id}`, first(QUALITIES[id].label)))],
     ["Subjects that take more effort", Object.keys(SUBJECT_LABELS).filter((id) => profile.subjects?.[id]?.confidence === -1).map((id) => item(`effort:${id}`, SUBJECT_LABELS[id]))],
     ["Strengths you described", [...new Set((profile.observedStrengths ?? []).map((s) => s.strength).filter((s) => STRENGTH_LABELS[s]))].map((s) => item(`strength:${s}`, first(STRENGTH_LABELS[s])))],
     ["Activities you may enjoy", topInterests(input).slice(0, 2).map((id) => item(`activity:${id}`, ACTIVITY_IDEAS[id]))],
@@ -200,6 +205,7 @@ function unsureTopics({ answerIds = [] }) {
   return [...new Set(answerIds.flatMap((id) => {
     const [question, quality] = id.split(".");
     const clarified = answerIds.some((x) => x.startsWith(`FU-CLARIFY-${question}.`) && !/\.(unsure|vague|not_understood)$/.test(x));
+    if (question === "Q12") return []; // having no role model is not a gap
     return ["unsure", "vague", "not_understood"].includes(quality) && TOPICS[question] && !clarified ? [TOPICS[question]] : [];
   }))];
 }

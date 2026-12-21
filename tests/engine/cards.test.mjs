@@ -2,12 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { CAREERS, CAREER_BY_ID } from "../../public/engine/careers.mjs";
-import { CAREER_CONTENT, validateContent } from "../../public/engine/career-content.mjs";
+import { CAREER_BRIEFS, CAREER_CONTENT, pathwayFor, validateContent } from "../../public/engine/career-content.mjs";
 import { CLUSTER_IDS } from "../../public/engine/taxonomy.mjs";
 import { scoreClusters } from "../../public/engine/score-clusters.mjs";
-import { CARD_COUNT, MAX_PER_CLUSTER, isScienceCareer, selectCards } from "../../public/engine/select-cards.mjs";
+import { CARD_COUNT, MAX_PER_CLUSTER, MORE_COUNT, isScienceCareer, selectCards } from "../../public/engine/select-cards.mjs";
 import { buildExploration } from "../../public/engine/exploration.mjs";
-import { createRanking } from "../../public/engine/ranking.mjs";
+import { createRanking, createSaved } from "../../public/engine/ranking.mjs";
 import { createInterview } from "../../public/engine/interview.mjs";
 import { answerFingerprint } from "../../public/engine/profile.mjs";
 import { addAptitude, createActivity } from "../../public/engine/aptitude.mjs";
@@ -40,10 +40,11 @@ function withAptitude(profile, right) {
   return addAptitude(profile, activity.results());
 }
 
-function assertRules({ mode, cards, complete }, label) {
+function assertRules({ mode, cards, complete, more }, label) {
   assert.equal(complete, true, label);
-  assert.equal(cards.length, 8, label);
-  assert.equal(new Set(idsOf(cards)).size, 8, label);
+  assert.equal(cards.length, 6, label);
+  assert.ok(more.length <= MORE_COUNT, label);
+  assert.equal(new Set(idsOf([...cards, ...more])).size, 6 + more.length, label);
   assert.ok(["personalised", "exploring"].includes(mode), label);
   const careers = cards.map((c) => CAREER_BY_ID.get(c.careerId));
   cards.forEach((card, i) => {
@@ -51,16 +52,16 @@ function assertRules({ mode, cards, complete }, label) {
     assert.ok(SLOTS.includes(card.slot) && CONFIDENCE_LABELS.includes(card.confidence), label);
     if (card.confidence === "none") assert.equal(card.slot, "something_different", label);
   });
-  for (const id of CLUSTER_IDS) assert.ok(cards.filter((c) => c.clusterId === id).length <= MAX_PER_CLUSTER, `${label} ${id}`);
+  for (const id of CLUSTER_IDS) assert.ok([...cards, ...more].filter((c) => c.clusterId === id).length <= MAX_PER_CLUSTER, `${label} ${id}`);
   assert.ok(clustersOf(cards).size >= 4, label);
   assert.ok(careers.some((c) => c.routeType === "diploma_or_practical"), label);
-  for (const s of STREAMS) assert.ok(careers.filter((c) => c.streamTags.includes(s)).length <= 4, `${label} ${s}`);
+  for (const s of STREAMS) assert.ok(careers.filter((c) => c.streamTags.includes(s)).length <= 3, `${label} ${s}`);
 }
 
 // --- Selection rules ---
 
-test("eight cards, at most 2 per area and at least 4 areas, for every profile", () => {
-  assert.equal(CARD_COUNT, 8);
+test("six cards, at most 2 per area and at least 4 areas, for every profile", () => {
+  assert.equal(CARD_COUNT, 6);
   for (const name of Object.keys(PROFILES)) assertRules(selectCards(profileOf(name)), name);
   for (const [name, { script }] of Object.entries(STUDENTS)) assertRules(cardsFor(script), name);
 });
@@ -88,10 +89,11 @@ test("rules hold for many random profiles, with areas and conditions to avoid", 
 const EXPECTED = { design: ["design", "media"], pcm: ["tech_data", "engineering"], health: ["health", "natural_sci"], business: ["business", "finance"], sport: ["sport", "health"] };
 
 for (const [name, areas] of Object.entries(EXPECTED)) {
-  test(`${name} student: both main areas get two cards, plus something different`, () => {
+  test(`${name} student: both main areas are shown, the first one twice, plus something different`, () => {
     const { mode, cards } = cardsFor(STUDENTS[name].script);
     assert.equal(mode, "personalised");
-    for (const area of areas) assert.equal(cards.filter((c) => c.clusterId === area).length, 2, area);
+    for (const area of areas) assert.ok(cards.some((c) => c.clusterId === area), area);
+    assert.equal(cards.filter((c) => c.clusterId === areas[0]).length, 2);
     assert.ok(cards.some((c) => c.slot === "something_different"));
     const top = cards.filter((c) => c.clusterId === areas[0]).map((c) => CAREER_BY_ID.get(c.careerId).routeType);
     assert.notEqual(top[0], top[1], "the two cards should show different routes");
@@ -100,21 +102,21 @@ for (const [name, areas] of Object.entries(EXPECTED)) {
 
 test("different students get clearly different cards", () => {
   const sets = Object.values(STUDENTS).map(({ script }) => idsOf(cardsFor(script).cards));
-  sets.forEach((a, i) => sets.slice(i + 1).forEach((b) => assert.ok(overlap(a, b) <= 3, `${overlap(a, b)} shared`)));
-  assert.ok(new Set(sets.flat()).size >= 24);
+  sets.forEach((a, i) => sets.slice(i + 1).forEach((b) => assert.ok(overlap(a, b) <= 2, `${overlap(a, b)} shared`)));
+  assert.ok(new Set(sets.flat()).size >= 20);
 });
 
-test("unsure student: a wide mix, one card from each of eight areas, and no claims", () => {
+test("unsure student: a wide mix, one card from each of six areas, and no claims", () => {
   const { mode, cards } = cardsFor({});
   assert.equal(mode, "exploring");
-  assert.equal(clustersOf(cards).size, 8);
+  assert.equal(clustersOf(cards).size, 6);
   for (const c of cards) assert.deepEqual([c.slot, c.confidence], ["something_different", "none"]);
 });
 
 test("weak hints still count as exploring", () => {
   const { mode, cards } = cardsFor({ Q02: { selected: { try: ["sport_movement", "stories_media"] } } });
   assert.equal(mode, "exploring");
-  assert.ok(clustersOf(cards).size >= 7);
+  assert.equal(clustersOf(cards).size, 6);
 });
 
 // --- The same answers always give the same cards ---
@@ -194,9 +196,9 @@ test("changing relevant evidence changes the cards", () => {
 
 test("unsure students who answered differently get varied cards, with no fixed default list", () => {
   const sets = UNSURE.map((script) => {
-    const { mode, cards } = cardsFor(script);
+    const { mode, cards, more } = cardsFor(script);
     assert.equal(mode, "exploring");
-    assertRules({ mode, cards, complete: true }, JSON.stringify(script));
+    assertRules({ mode, cards, more, complete: true }, JSON.stringify(script));
     return idsOf(cards).sort().join();
   });
   assert.ok(new Set(sets).size >= UNSURE.length * 0.8, `${new Set(sets).size} of ${UNSURE.length} sets differ`);
@@ -300,7 +302,7 @@ test("aptitude supports the cards but does not choose them", () => {
       const { cards } = selectCards(scored, { ruledOut });
       assert.equal(scoreClusters(scored)[0].clusterId, top, name);
       assert.equal(cards[0].careerId, base[0].careerId, name);
-      assert.ok(overlap(idsOf(base), idsOf(cards)) >= 6, `${name}: ${overlap(idsOf(base), idsOf(cards))}`);
+      assert.ok(overlap(idsOf(base), idsOf(cards)) >= 5, `${name}: ${overlap(idsOf(base), idsOf(cards))}`);
       // It may reorder the areas the interview supports, but never add or remove one.
       const supported = (list) => Object.fromEntries(list.map((c) => [c.clusterId, c.confidence]));
       for (const [area, level] of Object.entries(supported(cards))) if (area in supported(base)) assert.equal(level, supported(base)[area]);
@@ -311,6 +313,23 @@ test("aptitude supports the cards but does not choose them", () => {
 
 // --- What the student reads ---
 
+test("every card description is 12 to 18 words", () => {
+  for (const { id } of CAREERS) {
+    const words = CAREER_BRIEFS[id].summary.split(/\s+/).length;
+    assert.ok(words >= 12 && words <= 18, `${id}: ${words}`);
+  }
+});
+
+test("saving is separate from the ranking and never reaches the engine", () => {
+  const saved = createSaved(["a", "b"], ["b", "gone"]);
+  assert.deepEqual(saved.ids(), ["b"]);
+  assert.deepEqual([saved.toggle("a"), saved.toggle("b"), saved.toggle("x")], ["saved", "removed", "unknown"]);
+  assert.deepEqual([saved.ids(), saved.has("a"), saved.has("b")], [["a"], true, false]);
+  const { profile, ruledOut } = interviewed(STUDENTS.design.script);
+  const expected = buildExploration(profile, { ruledOut });
+  assert.deepEqual(buildExploration({ ...profile, savedCareerIds: ["doctor"] }, { ruledOut, savedCareerIds: ["doctor"] }), expected);
+});
+
 test("every career has complete content, marked as awaiting review", () => {
   assert.deepEqual(validateContent(), []);
   assert.equal(Object.keys(CAREER_CONTENT).length, 48);
@@ -319,7 +338,7 @@ test("every career has complete content, marked as awaiting review", () => {
 });
 
 test("content makes no claim about eligibility, exams, pay, colleges or demand", () => {
-  const text = JSON.stringify(Object.values(CAREER_CONTENT).map(({ review, conditions, ...c }) => c));
+  const text = JSON.stringify([Object.values(CAREER_CONTENT).map(({ review, conditions, ...c }) => c), CAREER_BRIEFS, CAREERS.map(pathwayFor)]);
   assert.doesNotMatch(text, /\b(NEET|JEE|CLAT|UPSC|PCM|PCB|eligib\w*|entrance|salary|salaries|lakh|IIT|AIIMS|fees?|guarantee\w*|in demand|high.paying|best|perfect|boys|girls)\b|₹|\d+ ?%/i);
 });
 
@@ -327,12 +346,14 @@ test("each card has 2 or 3 reasons, local content and a careful label", () => {
   for (const [name, { script }] of [...Object.entries(STUDENTS), ["unsure", { script: {} }]]) {
     const { profile, ruledOut } = interviewed(script);
     const { cards, intro } = buildExploration(withAptitude(profile, () => true), { ruledOut });
-    assert.equal(cards.length, 8);
+    assert.equal(cards.length, 6);
     assert.equal(intro.length, 2);
     for (const c of cards) {
       assert.ok(c.reasons.length >= 2 && c.reasons.length <= 3, `${name} ${c.id}`);
       assert.equal(new Set(c.reasons).size, c.reasons.length);
       assert.equal(c.description, CAREER_CONTENT[c.id].description);
+      assert.equal(c.summary, CAREER_BRIEFS[c.id].summary);
+      assert.ok(c.reasons.includes(c.reason) && c.subjects.length && c.pathway.length === 3 && c.workplaces.length === 3);
       assert.equal(c.skills.length, 3);
       assert.equal(c.next.length, 2);
       assert.ok(["A career to explore", "Something different to explore"].includes(c.label));
@@ -358,7 +379,8 @@ test("with no evidence, cards do not claim to suit the student", () => {
   assert.equal(mode, "exploring");
   assert.match(intro.join(" "), /still exploring/);
   for (const c of cards) assert.equal(c.reasonsTitle, "Why we included this");
-  assert.ok(new Set(cards.map((c) => c.reasons.join())).size >= 7, "reasons should differ between cards");
+  assert.ok(new Set(cards.map((c) => c.reasons.join())).size >= 5, "reasons should differ between cards");
+  assert.equal(new Set(cards.map((c) => c.reason)).size, 6);
 });
 
 test("aptitude is never the only reason given", () => {
@@ -372,7 +394,7 @@ test("cards are shown in a mixed order, so the first does not look like the best
     const { profile, ruledOut } = interviewed(script);
     return buildExploration(profile, { ruledOut }).cards[0].id === selectCards(profile, { ruledOut }).cards[0].careerId;
   }).length;
-  assert.ok(topFirst < scripts.length / 2, `${topFirst} of ${scripts.length}`); // about 1 in 8 expected
+  assert.ok(topFirst < scripts.length / 2, `${topFirst} of ${scripts.length}`); // about 1 in 6 expected
 });
 
 // --- Ranking ---

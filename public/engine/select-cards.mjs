@@ -1,4 +1,5 @@
-// Chooses the eight exploration cards (CAREER_ENGINE_SPEC.md section 5.5).
+// Chooses the exploration cards (CAREER_ENGINE_SPEC.md section 5.5): six to start with, and
+// two more the student can ask for.
 // The same answers always give the same cards. Anything the evidence does not decide is
 // settled by a fingerprint of the answers, never by chance, time or session.
 
@@ -7,10 +8,14 @@ import { CAREERS } from "./careers.mjs";
 import { CAREER_CONTENT } from "./career-content.mjs";
 import { answerFingerprint, toEngineInput } from "./profile.mjs";
 import { compareBySeed, scoreClusters } from "./score-clusters.mjs";
+import { aspirationSupport } from "./aspirations.mjs";
 
-export const CARD_COUNT = 8;
+export const CARD_COUNT = 6;
+export const MORE_COUNT = 2;
 export const MAX_PER_CLUSTER = 2;
-const MAX_SAME_STREAM = 4;
+const MIN_CLUSTERS = 4;
+const MAX_SAME_STREAM = 3; // half of the first six
+const MAX_SAME_STREAM_ALL = 4;
 const PRACTICAL = "diploma_or_practical";
 const ROUTE_PREFERENCE = [PRACTICAL, "self_directed", "degree"];
 
@@ -28,9 +33,11 @@ export function isScienceCareer(career) {
  *
  * Returns:
  *   mode:     "personalised", or "exploring" when no area has solid evidence yet
- *   cards:    { careerId, clusterId, slot, confidence, conflicts }, most relevant first.
- *             `conflicts` lists working conditions the student wanted to avoid
- *   complete: false if too much was ruled out to show eight cards
+ *   cards:    { careerId, clusterId, slot, confidence, conflicts, aspiration }, most relevant first.
+ *             `conflicts` lists working conditions the student wanted to avoid. `aspiration` is
+ *             what links the area to a role model or imagined profession, or null
+ *   more:     up to two more of the same, for a student who wants a wider choice
+ *   complete: false if too much was ruled out to show six cards
  *   alsoDiscuss: careers the student named that are not on a card
  */
 export function selectCards(profile, { ruledOut = {} } = {}) {
@@ -39,15 +46,25 @@ export function selectCards(profile, { ruledOut = {} } = {}) {
   // The interview alone decides which areas count. The reasoning activity can only change
   // the order of those areas, so it never adds or removes one.
   // Tied areas are ordered by the fingerprint instead of the session ID.
-  const clusters = scoreClusters({ ...profile, sessionId: seed });
   const scoreOf = new Map(scoreClusters({ ...profile, aptitude: undefined, sessionId: seed }).map((c) => [c.clusterId, c]));
-  const curious = new Set(input.curiousClusterIds);
+  // Aspirations help with order and variety only. They never change a fit or its confidence.
+  const aspired = aspirationSupport(input.aspirations, {
+    scores: scoreOf, avoided: ruledOut.clusterIds ?? [], rejectedScience: ruledOut.science === true,
+    isScienceArea: (id) => isScienceCareer({ clusterId: id, streamTags: [] }),
+  });
+  const placeOf = (c) => c.fit + (aspired.get(c.clusterId)?.order ?? 0);
+  const clusters = scoreClusters({ ...profile, sessionId: seed }).sort((a, b) => placeOf(b) - placeOf(a)); // stable, so ties keep their order
+  const wantedAreas = [...aspired].filter(([, a]) => a.wanted).map(([id]) => id);
+  const admiredAreas = [...aspired].filter(([, a]) => !a.wanted).sort((a, b) => b[1].support - a[1].support).map(([id]) => id);
+  const curious = new Set([...input.curiousClusterIds, ...wantedAreas]);
+  const namedCareers = new Set(input.aspirations.filter((a) => a.influence !== "family").map((a) => a.careerId));
   const noCareers = new Set(ruledOut.careerIds ?? []);
   const noClusters = new Set(ruledOut.clusterIds ?? []);
 
   const allowed = orderCareers(CAREERS.filter((c) => !noCareers.has(c.id) && !noClusters.has(c.clusterId)
     && (!isScienceCareer(c) || (!ruledOut.science
-      && (curious.has(c.clusterId) || hasScienceEvidence(c, scoreOf.get(c.clusterId), input.values))))), input);
+      && (curious.has(c.clusterId) || hasScienceEvidence(c, scoreOf.get(c.clusterId), input.values))))), input)
+    .sort((a, b) => namedCareers.has(b.id) - namedCareers.has(a.id)); // a profession they named comes first in its area
   const conflictsOf = (c) => CAREER_CONTENT[c.id].conditions.filter((x) => input.avoidConditions.includes(x));
   const careersIn = (id) => allowed.filter((c) => c.clusterId === id);
   const inOrder = (ids) => ids.flatMap(careersIn);
@@ -57,8 +74,12 @@ export function selectCards(profile, { ruledOut = {} } = {}) {
   const label = (id) => scoreOf.get(id).confidence;
   const matched = available.filter((id) => label(id) !== "none");
   const solid = matched.filter((id) => label(id) !== "early");
+  const nearWanted = new Set(wantedAreas.flatMap((id) => CLUSTERS[id].neighbours));
   const unmatched = available.filter((id) => label(id) === "none").sort((a, b) =>
     curious.has(b) - curious.has(a)
+    || aspired.has(b) - aspired.has(a)
+    // With nothing else to go on, areas close to the work they imagine come before unrelated ones.
+    || (solid.length ? 0 : nearWanted.has(b) - nearWanted.has(a))
     || (scoreOf.get(a).fit < 50) - (scoreOf.get(b).fit < 50) // areas the student pushed away come last
     || compareBySeed(`mix:${a}`, `mix:${b}`, input.seed));
 
@@ -85,11 +106,14 @@ export function selectCards(profile, { ruledOut = {} } = {}) {
 
   const mode = solid.length ? "personalised" : "exploring";
   if (mode === "personalised") {
-    const [a, b, c, d] = matched;
+    const [a, b, c] = matched;
     const neighbours = CLUSTERS[a].neighbours;
-    first(a); first(b); second(a); first(c); second(b);
-    take(inOrder(unused([...curious, ...neighbours].filter((id) => available.includes(id)))), "nearby");
-    if (solid.includes(c)) second(c); else first(d);
+    const near = (ids) => take(inOrder(unused(ids.filter((id) => available.includes(id)))), "nearby");
+    first(a); first(b); second(a); first(c);
+    // One place for work the student named, was curious about, or admires in someone.
+    if (unused([...curious, ...admiredAreas]).some((id) => available.includes(id))) near([...curious, ...admiredAreas]);
+    else if (solid.includes(b)) second(b);
+    else near(neighbours);
     take(inOrder(unused(unmatched).sort((x, y) => curious.has(y) - curious.has(x) || neighbours.includes(x) - neighbours.includes(y))), "something_different");
   }
   // Breadth first: one card from each area not used yet, then second cards.
@@ -102,16 +126,24 @@ export function selectCards(profile, { ruledOut = {} } = {}) {
 
   includePractical(picks, allowed, fits, conflictsOf);
 
-  const cards = picks.map(({ career, slot }) => ({
+  // Two more, from the best-supported areas that still have room, then from anywhere allowed.
+  const more = [...matched, ...unused(unmatched), ...unmatched].flatMap(careersIn);
+  for (const c of [...more.filter((x) => !conflictsOf(x).length), ...more]) {
+    if (picks.length < CARD_COUNT + MORE_COUNT && fits(c, MAX_SAME_STREAM_ALL)) picks.push({ career: c, slot: "another_way_in" });
+  }
+
+  const all = picks.map(({ career, slot }) => ({
     careerId: career.id,
     clusterId: career.clusterId,
     slot: label(career.clusterId) === "none" ? "something_different" : slot, // never claim a match without evidence
     confidence: label(career.clusterId),
     conflicts: conflictsOf(career),
+    aspiration: aspired.get(career.clusterId) ?? null,
   }));
-  const shown = new Set(cards.map((c) => c.careerId));
+  const cards = all.slice(0, CARD_COUNT);
+  const shown = new Set(all.map((c) => c.careerId));
   return {
-    mode, cards, complete: cards.length === CARD_COUNT,
+    mode, cards, more: all.slice(CARD_COUNT), complete: cards.length === CARD_COUNT,
     alsoDiscuss: input.namedCareerIds.filter((id) => !shown.has(id) && allowed.some((c) => c.id === id)),
   };
 }
@@ -144,7 +176,9 @@ function includePractical(picks, allowed, fits, conflictsOf) {
   if (picks.some((p) => p.career.routeType === PRACTICAL)) return;
   for (let i = picks.length - 1; i >= 0; i--) {
     const [removed] = picks.splice(i, 1);
-    const options = allowed.filter((c) => c.routeType === PRACTICAL && fits(c) && !conflictsOf(c).length);
+    const areas = new Set(picks.map((p) => p.career.clusterId));
+    const options = allowed.filter((c) => c.routeType === PRACTICAL && fits(c) && !conflictsOf(c).length
+      && new Set([...areas, c.clusterId]).size >= MIN_CLUSTERS); // the swap must not narrow the choice
     const choice = options.find((c) => c.clusterId === removed.career.clusterId) ?? options[0];
     picks.splice(i, 0, choice ? { career: choice, slot: removed.slot } : removed);
     if (choice) return;

@@ -2,43 +2,70 @@
 // student's structured signals only: no scores, no streams, no typed words, no AI.
 
 import { CAREER_BY_ID } from "./careers.mjs";
-import { CAREER_CONTENT, afterClass10 } from "./career-content.mjs";
+import { CAREER_BRIEFS, CAREER_CONTENT, afterClass10, pathwayFor } from "./career-content.mjs";
 import { CLUSTERS } from "./taxonomy.mjs";
 import { AREA_LABELS, CONDITION_LABELS, INTEREST_LABELS, MOTIVATION_LABELS, STYLE_LABELS, SUBJECT_LABELS } from "./labels.mjs";
 import { DOMAIN_LABELS } from "./aptitude.mjs";
 import { answerFingerprint, toEngineInput } from "./profile.mjs";
 import { compareBySeed } from "./score-clusters.mjs";
 import { CARD_COUNT, selectCards } from "./select-cards.mjs";
+import { aspirationReason } from "./aspirations.mjs";
 
 const MAX_REASONS = 3;
 
-/** Throws an error with code "TOO_FEW" if the student ruled out too much for eight cards. */
+/**
+ * Returns { mode, intro, cards, more }: six cards, then up to two the student can ask for.
+ *
+ * On the card:         title, area, areaId, label, summary (12 to 18 words) and one `reason`
+ * In the detail view:  description, reasons, skills, subjects, pathway, workplaces, next, note
+ *
+ * Throws an error with code "TOO_FEW" if the student ruled out too much for six cards.
+ */
 export function buildExploration(profile, options = {}) {
   const selection = selectCards(profile, options);
   if (!selection.complete) throw Object.assign(new Error("Not enough careers left to show"), { code: "TOO_FEW" });
   const input = toEngineInput(profile);
 
-  const cards = selection.cards.map((card) => {
+  const build = (card) => {
     const career = CAREER_BY_ID.get(card.careerId);
     const content = CAREER_CONTENT[career.id];
     return {
       id: career.id,
       title: career.title,
       area: AREA_LABELS[career.clusterId],
+      areaId: career.clusterId,
+      summary: CAREER_BRIEFS[career.id].summary,
       label: card.slot === "something_different" ? "Something different to explore" : "A career to explore",
       ...reasonsFor(career, card, input),
       description: content.description,
       skills: [...content.skills],
+      subjects: relatedSubjects(career.clusterId),
+      pathway: pathwayFor(career),
+      workplaces: [...CAREER_BRIEFS[career.id].workplaces],
       next: afterClass10(career),
       note: card.conflicts.length
         ? `Worth knowing: this can involve something you wanted to avoid (${card.conflicts.map((c) => CONDITION_LABELS[c].toLowerCase()).join(", ")}).` : "",
     };
-  });
+  };
+  const cards = selection.cards.map(build);
+  const more = selection.more.map(build);
+  // One reason per card, from the student's own answers if there is one. Where two cards share
+  // their strongest reason, the second leads with its next one.
+  const used = new Set();
+  for (const card of [...cards, ...more]) {
+    const personal = card.reasons.slice(0, card.evidenceCount);
+    card.reason = personal.find((r) => !used.has(r)) ?? personal[0] ?? card.reasons.find((r) => !used.has(r)) ?? card.reasons[0];
+    used.add(card.reason);
+  }
   // Shown in a mixed but repeatable order, so the first card does not look like the "best" one.
   const seed = answerFingerprint(profile);
   cards.sort((a, b) => compareBySeed(`show:${a.id}`, `show:${b.id}`, seed));
-  return { mode: selection.mode, intro: introFor(selection), cards };
+  return { mode: selection.mode, intro: introFor(selection), cards, more };
 }
+
+// School subjects that connect to an area, strongest first. Not an entry requirement.
+const relatedSubjects = (clusterId) => Object.entries(CLUSTERS[clusterId].weights.subject)
+  .filter(([, weight]) => weight > 0).sort((a, b) => b[1] - a[1]).map(([id]) => SUBJECT_LABELS[id]);
 
 function introFor({ mode, cards }) {
   if (mode === "exploring") {
@@ -87,7 +114,10 @@ function reasonsFor(career, card, input) {
   const details = card.slot === "another_way_in"
     ? [subjects[0], interests[1], styles[0], motives[0], styles[1], motives[1]]
     : [curious[0], motives[0], styles[0], subjects[0], interests[1], motives[1], styles[1]];
-  const evidence = [interests[0], ...details].filter(Boolean);
+  // Work they named themselves leads. Something they only admire supports the interview's own evidence.
+  const aspired = card.aspiration && aspirationReason(card.aspiration, career.id);
+  const leads = card.aspiration?.wanted || !interests.length;
+  const evidence = [...(leads ? [aspired, interests[0]] : [interests[0], aspired]), ...details].filter(Boolean);
   // Supporting only: the activity never appears as the sole reason, or in front of another.
   if (evidence.length && evidence.length < MAX_REASONS && helped) {
     evidence.push(`You seemed comfortable with this kind of thinking: ${DOMAIN_LABELS[helped].toLowerCase()}.`);

@@ -5,7 +5,8 @@
 // Adapter interface:
 //   { name, phrase(request, { signal }) -> Promise<string> }   // a JSON string
 //
-// The request never holds names, contact details, IDs or the student's own words.
+// The request never holds the student's name, contact details, IDs or own words. The question may
+// name a public figure the student mentioned, but only one from the fixed list in aspirations.mjs.
 
 import { CAREERS } from "./careers.mjs";
 import { SUBJECT_LABELS } from "./labels.mjs";

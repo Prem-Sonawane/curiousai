@@ -4,17 +4,19 @@
 // - Only known fields are read. Names, cities, language, gender, quotes and free text
 //   never reach the scoring code.
 // - Invalid values are treated as missing, and missing is neutral, never a dislike.
-// - Aspirations and family expectations are deliberately left out of `values`.
+// - Aspirations and family expectations are deliberately left out of `values`, so they can
+//   never change a score. `aspirations` is read separately, for the cards.
 
 import {
   INTERESTS, SUBJECTS, WORK_STYLES, MOTIVATIONS, APTITUDES, AVOID_CONDITIONS,
 } from "./vocabulary.mjs";
 import { CAREER_BY_ID } from "./careers.mjs";
 import { CLUSTER_IDS } from "./taxonomy.mjs";
+import { readStored } from "./aspirations.mjs";
 
 const PROFILE_FIELDS = [
   "schemaVersion", "engineVersion", "sessionId", "language", "interviewStatus", "interests",
-  "subjects", "observedStrengths", "workStyle", "motivations", "exposure", "statedAspirations",
+  "subjects", "observedStrengths", "workStyle", "motivations", "exposure", "statedAspirations", "aspirations",
   "lifestyle", "constraints", "contradictions", "evidence", "answerIds", "aptitude", "clusterScores",
   "streamScores", "streamOutcome",
 ];
@@ -48,14 +50,15 @@ const SAFE_ID = /^[A-Za-z0-9_.-]{1,60}$/;
  * A stable fingerprint of what the student answered, used to settle ties. The same answers
  * always give the same text, whatever the session, name, date or order of the records.
  * It holds engine IDs only: anything that is not a known kind of ID is left out.
- * Reasoning results are left out too, so they cannot reshuffle the cards.
+ * Reasoning results are left out too, so they cannot reshuffle the cards. So are answers about
+ * role models: those may add a career for a stated reason, but never by changing how ties fall.
  */
 export function answerFingerprint(profile) {
   const source = object(profile);
   const evidence = array(source.evidence).map(object)
     .filter((e) => e.kind !== "aptitude" && e.questionId !== "APT" && QUESTION_ID.test(e.questionId) && ALL_TRAITS.has(e.traitId) && isSigned(e.contribution))
     .map((e) => `${e.questionId}:${e.traitId}:${tidy(e.contribution)}`);
-  const answers = array(source.answerIds).filter((id) => typeof id === "string" && SAFE_ID.test(id));
+  const answers = array(source.answerIds).filter((id) => typeof id === "string" && SAFE_ID.test(id) && !/^(Q12|FU-ASPIRE)\./.test(id));
   return [...new Set([...evidence, ...answers])].sort().join("|");
 }
 
@@ -158,6 +161,8 @@ export function toEngineInput(profile) {
     curiousClusterIds: [...new Set(array(source.statedAspirations)
       .filter((a) => isObject(a) && a.source === "own_choice" && CLUSTER_IDS.includes(a.clusterId))
       .map((a) => a.clusterId))],
+    // Role models and imagined professions. Read only by the cards and their explanations.
+    aspirations: readStored(source.aspirations),
     ignored,
   };
 }

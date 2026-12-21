@@ -7,6 +7,7 @@
 
 import { AREA_LABELS, CONDITION_LABELS, INTEREST_LABELS, STYLE_LABELS, SUBJECT_LABELS } from "./labels.mjs";
 import { CLUSTERS } from "./taxonomy.mjs";
+import { KINDS, QUALITIES, describe, qualitiesFor } from "./aspirations.mjs";
 
 const interest = (trait, value) => ["interest", trait, value];
 const motive = (trait, value = 1) => ["motivation", trait, value];
@@ -141,6 +142,16 @@ export const CORE_QUESTIONS = deepFreeze([
     ] }],
   },
   {
+    // Kept apart from the scored questions: the answers become aspirations, never evidence.
+    id: "Q12", topic: "who or what inspires you",
+    text: "Is there anyone whose professional journey inspires you, or is there a profession you have always imagined yourself pursuing?",
+    thanks: "Thank you for sharing that.",
+    parts: [{ key: "who", label: "Pick up to 2, or type a name or profession", max: 2, options: [
+      ...Object.entries(KINDS).map(([id, kind]) => opt(id, kind.label, [], { kind: id })),
+      none("nobody", "No one in particular"),
+    ] }],
+  },
+  {
     id: "Q07", topic: "work style and future life",
     text: "Picture a working day you would enjoy. Which side is closer to you?",
     thanks: "That gives me a clearer picture.",
@@ -168,7 +179,7 @@ export const CORE_QUESTIONS = deepFreeze([
   },
   {
     id: "Q09", topic: "jobs you are curious about",
-    text: "Whose work are you curious about, even a little?",
+    text: "Which kinds of work are you curious about, even a little?",
     textGroup: "interest", textValue: 0.2, thanks: "Curiosity is a good place to start.",
     parts: [
       { key: "area", label: "Areas of work (up to 3)", max: 3, options: areas("curious") },
@@ -294,6 +305,41 @@ export function reasonQuestion(clusterId) {
       // Recorded, but never scored as the student's own interest.
       opt("family", "My family suggested it", [], { family: true }),
     ] }],
+  };
+}
+
+/**
+ * Asks what the student sees in a role model or profession, and whether they want that kind of
+ * work themselves. One question covers everyone they named, so it is not repeated for each.
+ */
+export function aspirationQuestion(aspirations) {
+  const people = aspirations.filter((a) => a.type !== "profession");
+  const about = people.length ? people : aspirations;
+  const names = people.filter((a) => a.figureId).map(describe);
+  const known = people.some((a) => a.type === "known_person");
+  const target = !people.length ? "that work" : names.length === people.length ? names.join(" and ") : people.length > 1 ? "them" : "this person";
+  const offered = [...new Set(about.flatMap((a) => qualitiesFor(a.field ?? a.clusterId)))].slice(0, 8);
+  const unnamedProfession = !people.length && !aspirations.some((a) => a.clusterId);
+
+  const parts = [{
+    key: "admire", label: people.length ? "What inspires me (up to 3)" : "What draws me to it (up to 3)", max: 3,
+    options: offered.map((id) => opt(id, capital(QUALITIES[id].label), [], { admires: id })),
+  }];
+  if (unnamedProfession) parts.unshift({ key: "work", label: "The kind of work (up to 2)", max: 2, options: areas("imagined") });
+  if (people.length) parts.push({ key: "similar", label: "My own future", max: 1, options: [
+    opt("yes", "I would like to do similar work", [], { similar: "yes" }),
+    opt("no", "I admire them, but want a different path", [], { similar: "no" }),
+    opt("unsure", "I have not decided", [], { similar: "unsure" }),
+  ] });
+  if (!people.length || known) parts.push({ key: "idea", label: known ? "If I follow this path, the idea is" : "This idea is", max: 1, options: [
+    opt("own", "My own", [], { influence: "own" }),
+    opt("shared", "Partly my family's", [], { influence: "shared" }),
+    opt("family", "Mostly my family's", [], { influence: "family" }),
+  ] });
+  return {
+    id: "FU-ASPIRE", answersAs: "Q12", topic: "what inspires you", isFollowUp: true, thanks: "Thank you, that helps me understand.",
+    text: people.length ? `What inspires you most about ${target}?` : unnamedProfession ? "What kind of work have you imagined, and what draws you to it?" : "What draws you most to that work?",
+    parts,
   };
 }
 

@@ -51,7 +51,8 @@ function finished(script, { plan = () => true, sessionId = "s" } = {}) {
 }
 // The most relevant five, unless a ranking is given.
 const topFive = (data) => selectCards(data.profile, { ruledOut: data.ruledOut }).cards.slice(0, 5).map((c) => c.careerId);
-const cardIds = (data) => buildExploration(data.profile, { ruledOut: data.ruledOut }).cards.map((c) => c.id);
+const allCards = (data) => { const e = buildExploration(data.profile, { ruledOut: data.ruledOut }); return [...e.cards, ...e.more]; };
+const cardIds = (data) => allCards(data).map((c) => c.id);
 function reportFor(script, options = {}) {
   const data = finished(script, options);
   return buildReport({ ...data, rankedIds: options.rankedIds ?? topFive(data) });
@@ -192,7 +193,7 @@ test("random students: never more than two directions, Science only with evidenc
     const data = { profile: addAptitude(profile, activity.results()), ruledOut };
     let ids;
     try { ids = cardIds(data); } catch (e) { assert.equal(e.code, "TOO_FEW"); continue; }
-    const rankedIds = ids.slice(3);
+    const rankedIds = ids.slice(-5);
     const d = recommendStudyDirection(data.profile, { ruledOut, rankedIds });
     seen[d.state]++;
     if (d.state === "mixed") assert.equal(d.primary, null);
@@ -208,7 +209,7 @@ test("random students: never more than two directions, Science only with evidenc
 
 test("the ranked five can support a direction, but never create one", () => {
   const data = finished(SCRIPTS.unsure);
-  for (let start = 0; start < 4; start++) {
+  for (let start = 0; start <= cardIds(data).length - 5; start++) {
     const rankedIds = cardIds(data).slice(start, start + 5);
     assert.equal(badgeOf(buildReport({ ...data, rankedIds })), null);
   }
@@ -263,7 +264,7 @@ test("the reasoning chart has all six domains, with counts or limited responses"
 
 test("the five careers appear in the student's order, labelled honestly", () => {
   const data = finished(SCRIPTS.design);
-  const cards = buildExploration(data.profile, { ruledOut: data.ruledOut }).cards;
+  const cards = allCards(data);
   const ids = cards.map((c) => c.id);
   for (const rankedIds of [ids.slice(0, 5), ids.slice(0, 5).reverse(), [ids[7], ids[2], ids[5], ids[0], ids[3]]]) {
     const blocks = section(buildReport({ ...data, rankedIds }), "careers").blocks;

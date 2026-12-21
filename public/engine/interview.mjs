@@ -10,15 +10,16 @@ import {
   AREA_LABELS, INTEREST_LABELS, MOTIVATION_LABELS, SUBJECT_LABELS,
 } from "./labels.mjs";
 import {
-  CORE_QUESTIONS, PROBES, clarifyQuestion, contradictionQuestion, gapQuestion, leadInterest, reasonQuestion,
+  CORE_QUESTIONS, PROBES, aspirationQuestion, clarifyQuestion, contradictionQuestion, gapQuestion, leadInterest, reasonQuestion,
 } from "./questions.mjs";
+import { MAX_ASPIRATIONS, KINDS, areasOf, aspiration, clarityOf, clearlyRejectsScience, describe, readAspirations } from "./aspirations.mjs";
 import { areasFromText, chosenOptions, isVague, rejectsScience, signalsFromText } from "./signals.mjs";
 import { needsSupport } from "./safety.mjs";
 import { summarise } from "./summary.mjs";
 
-export const MAX_QUESTIONS = 14;
-export const MAX_FOLLOW_UPS = 3;
-const ABOUT = 12;
+export const MAX_QUESTIONS = 16;
+export const MAX_FOLLOW_UPS = 3; // besides the one question about a role model
+const ABOUT = 13;
 const CLEAR_INTEREST = 0.6; // needs at least two questions
 const MAX_TEXT = 600;
 
@@ -35,6 +36,8 @@ const FACT_LABELS = { interest: INTEREST_LABELS, liking: SUBJECT_LABELS, motivat
  *               { type: "empty" }, or { type: "support" } if the student may need help.
  *               Only "accepted" moves the interview on
  *   result()    { profile, ruledOut, summary }
+ *   reviseAspirations()  asks again who or what inspires the student and replaces that answer.
+ *               Only after the last question. Returns whether it could
  */
 export function createInterview({ sessionId = "" } = {}) {
   const state = {
@@ -45,10 +48,12 @@ export function createInterview({ sessionId = "" } = {}) {
     lifestyle: { location: null, hours: null, steadyIncomeImportant: null },
     curious: [], family: [], avoid: new Set(), conditions: new Set(), strengths: [], exposure: [],
     outlook: null, scienceRejected: false,
+    aspirations: [],    // role models and imagined professions, kept apart from the evidence
+    revising: false,
   };
   const lastAnswer = () => state.answers.at(-1);
   const isAnswered = (id) => state.answers.some((a) => a.answersAs === id);
-  const followUps = () => state.asked.filter((q) => q.isFollowUp);
+  const followUps = () => state.asked.filter((q) => q.isFollowUp && q.id !== "FU-ASPIRE");
 
   // ---- Reading the evidence ----
 
@@ -91,7 +96,12 @@ export function createInterview({ sessionId = "" } = {}) {
   // Returns a follow-up that could change the result, or null.
   function chooseFollowUp() {
     const last = state.asked.at(-1);
-    if (!last || last.isFollowUp || followUps().length >= MAX_FOLLOW_UPS) return null; // never two in a row
+    if (!last || last.isFollowUp) return null; // never two in a row
+    if (last.id === "Q12") {
+      const own = state.aspirations.filter((a) => a.influence !== "family");
+      return own.some((a) => !(a.qualities.length && (a.type === "profession" || a.similarWork))) ? aspirationQuestion(own) : null;
+    }
+    if (followUps().length >= MAX_FOLLOW_UPS) return null;
     const done = (id) => state.asked.some((q) => q.id === id);
     const answer = lastAnswer();
 
@@ -105,7 +115,9 @@ export function createInterview({ sessionId = "" } = {}) {
     if (open && !done("FU-CONTRA")) return contradictionQuestion(open.trait);
 
     if (last.id === "Q09" && state.curious.length && !answer.textReason) {
-      const weakest = state.curious.find((id) => ranked.find((c) => c.clusterId === id).confidence !== "strong");
+      // Do not ask "why" twice about work the student has already explained.
+      const explained = new Set(state.aspirations.filter((a) => a.type === "profession" && a.qualities.length).map((a) => a.clusterId));
+      const weakest = state.curious.find((id) => !explained.has(id) && ranked.find((c) => c.clusterId === id).confidence !== "strong");
       if (weakest) return reasonQuestion(weakest);
     }
 
@@ -197,6 +209,64 @@ export function createInterview({ sessionId = "" } = {}) {
     return { ids, understood: understood || ids.length > 0 || state.scienceRejected && rejectsScience(text) };
   }
 
+  // Role models and imagined professions. Nothing here adds evidence, so nothing here can change
+  // a score, and a name is only ever a starting point for the follow-up question.
+  function applyAspirations(question, chosen, text) {
+    const options = chosen.map(({ option }) => option);
+    const explaining = question.id === "FU-ASPIRE";
+    const read = text ? readAspirations(text, { explaining }) : null;
+    if (text && clearlyRejectsScience(text)) state.scienceRejected = true;
+    const professions = (read?.professions ?? []).map((p) => aspiration({ type: "profession", ...p }));
+
+    if (!explaining) {
+      const kinds = options.filter((o) => o.kind).map((o) => o.kind);
+      const people = (read?.people ?? []).map((p) => aspiration({
+        type: p.known ? "known_person" : "person", figureId: p.figureId, field: p.field, influence: p.family ? "unknown" : "own",
+      }));
+      const tapped = kinds.filter((k) => KINDS[k].person)
+        // Tapping "an actor" and typing an actor's name describes one person, not two.
+        .filter((k) => !people.some((p) => (k === "known" ? p.type === "known_person" : p.type === "person" && (KINDS[k].field === null || p.field === KINDS[k].field))))
+        .map((k) => aspiration({ type: k === "known" ? "known_person" : "person", field: KINDS[k].field, influence: k === "known" ? "unknown" : "own" }));
+      if ((kinds.includes("profession") || read?.unknownWork) && !professions.length) professions.push(aspiration({ type: "profession" }));
+      const list = [...people, ...tapped, ...professions];
+      const understood = list.length > 0 || options.length > 0 || read?.nobody === true || read?.similar === "no" || (read?.activities.length ?? 0) > 0;
+      // Someone we do not recognise. The name is not kept, but we can still ask what inspires them.
+      if (!understood && text && !isVague(text)) list.push(aspiration({}));
+      state.aspirations = list.slice(0, MAX_ASPIRATIONS);
+      if (read) describeAll(explained(state.aspirations), read);
+      return understood;
+    }
+
+    const own = explained(state.aspirations.filter((a) => a.influence !== "family"));
+    const similar = options.find((o) => o.similar)?.similar;
+    const influence = options.find((o) => o.influence)?.influence;
+    const imagined = options.filter((o) => o.imagined).map((o) => o.imagined);
+    if (imagined.length) {
+      state.aspirations = state.aspirations.filter((a) => a.type !== "profession" || a.clusterId);
+      professions.push(...imagined.map((clusterId) => aspiration({ type: "profession", clusterId })));
+    }
+    // The answer describes everyone it asked about.
+    describeAll(own, { qualities: options.filter((o) => o.admires).map((o) => o.admires), similar });
+    if (read) describeAll(own, read);
+    const known = new Set(state.aspirations.map((a) => a.type === "profession" && (a.careerId ?? a.clusterId)));
+    state.aspirations = [...state.aspirations, ...professions.filter((p) => !known.has(p.careerId ?? p.clusterId))].slice(0, MAX_ASPIRATIONS);
+    if (influence) for (const a of state.aspirations) if (a.type !== "person" && (a.influence !== "family")) a.influence = influence;
+    for (const p of professions) if (p.type === "profession") describeAll([p], { qualities: options.filter((o) => o.admires).map((o) => o.admires) });
+    return options.length > 0 || !!read && (read.qualities.length + read.activities.length + read.professions.length > 0 || read.similar !== null);
+  }
+
+  // The question asks about people first, so the reasons belong to them if there are any.
+  const explained = (list) => (list.some((a) => a.type !== "profession") ? list.filter((a) => a.type !== "profession") : list);
+
+  function describeAll(list, { qualities = [], activities = [], similar }) {
+    for (const a of list) {
+      if (a.influence === "family") continue; // a family's wish is not something the student admires
+      a.qualities = [...new Set([...a.qualities, ...qualities])];
+      a.activities = [...new Set([...a.activities, ...activities])];
+      if (similar && a.type !== "profession") a.similarWork = similar;
+    }
+  }
+
   // Notes traits where the student said both yes and no.
   function findContradictions() {
     const known = (trait) => state.contradictions.some((c) => c.trait === trait);
@@ -234,7 +304,9 @@ export function createInterview({ sessionId = "" } = {}) {
     const question = current;
     const evidenceIds = chosen.flatMap(({ option }) => applyOption(question, option));
     let understood = chosen.length > 0;
-    if (typed && !(question.id === "Q11" && isVague(typed))) { // "no" to Q11 means nothing to avoid
+    const aspires = (question.answersAs ?? question.id) === "Q12";
+    if (aspires) understood = applyAspirations(question, chosen, typed);
+    else if (typed && !(question.id === "Q11" && isVague(typed))) { // "no" to Q11 means nothing to avoid
       const fromText = applyText(question, typed);
       evidenceIds.push(...fromText.ids);
       understood ||= fromText.understood;
@@ -249,8 +321,9 @@ export function createInterview({ sessionId = "" } = {}) {
       questionId: question.id, answersAs: question.answersAs ?? question.id, topic: question.topic, quality,
       options: chosen.map(({ part, option }) => ({ part, id: option.id, label: option.label })),
       evidenceIds,
-      private: question.private === true || chosen.some(({ option }) => option.family),
+      private: question.private === true || aspires || chosen.some(({ option }) => option.family),
     });
+    state.revising = false;
     findContradictions();
     advance();
     return { type: "accepted", quality };
@@ -289,6 +362,11 @@ export function createInterview({ sessionId = "" } = {}) {
       workStyle: traitsOf("style", { hands_on: 1, people: 1, open_ended: 1, outdoors: 1 }),
       motivations: traitsOf("motivation", MOTIVATION_LABELS),
       exposure: state.exposure,
+      aspirations: state.aspirations.map((a) => ({
+        ...a, clarity: clarityOf(a),
+        // For people reading the record. The engine always works these out again itself.
+        suggestedAreas: [...areasOf(a)].map(([clusterId, { basis }]) => ({ clusterId, basis: basis.kind })),
+      })),
       statedAspirations: [...state.curious.map(aspiration("own_choice")), ...state.family.map(aspiration("family_expectation"))],
       lifestyle: { ...state.lifestyle },
       constraints: { avoidConditions: [...state.conditions] },
@@ -311,7 +389,7 @@ export function createInterview({ sessionId = "" } = {}) {
     const interests = top("interest", INTEREST_LABELS, 0.5);
     const liked = top("liking", SUBJECT_LABELS, 1);
     return {
-      previous: last ? { questionId: last.questionId, quality: last.quality, number: state.answers.length } : null,
+      previous: last && !state.revising ? { questionId: last.questionId, quality: last.quality, number: state.answers.length } : null,
       thanks: last ? state.asked.find((q) => q.id === last.questionId).thanks ?? "Thanks, that helps." : "",
       facts,
       summary: [interests.length && `Interests so far: ${interests.join(", ")}.`, liked.length && `Subjects enjoyed: ${liked.join(", ")}.`]
@@ -325,10 +403,32 @@ export function createInterview({ sessionId = "" } = {}) {
     return [...new Set(positive.map((e) => FACT_LABELS[e.group][e.traitId]))].slice(0, 2);
   }
 
+  function reviseAspirations() {
+    if (current) return false;
+    const about = (q) => (q.answersAs ?? q.id) === "Q12";
+    state.asked = state.asked.filter((q) => !about(q));
+    state.answers = state.answers.filter((a) => a.answersAs !== "Q12");
+    state.aspirations = [];
+    state.revising = true;
+    current = CORE_QUESTIONS.find((q) => q.id === "Q12");
+    state.asked.push(current);
+    return true;
+  }
+
+  // What to tell the student when a wish and something they ruled out point at the same work.
+  function excludedAspirations(p, science) {
+    const scores = new Map(scoreClusters(p).map((c) => [c.clusterId, c]));
+    return state.aspirations.filter((a) => a.influence !== "family" && [...areasOf(a)].some(([id, { basis }]) =>
+      basis.kind !== "quality" && basis.kind !== "activity"
+      && (state.avoid.has(id) || (science && ["engineering", "natural_sci", "health"].includes(id))
+        || scores.get(id).parts.interest < 0 || scores.get(id).parts.subject < 0))).map(describe);
+  }
+
   advance();
   return {
     current: () => current,
     answer,
+    reviseAspirations,
     conversationContext,
     scienceGate,
     progress: () => {
@@ -342,7 +442,8 @@ export function createInterview({ sessionId = "" } = {}) {
       return {
         profile: p,
         ruledOut: { clusterIds: [...state.avoid], careerIds: [], science: rejectsScienceOverall() },
-        summary: summarise(p, { answers: state.answers, outlook: state.outlook, avoid: [...state.avoid], contradictions: state.contradictions, hasFamilyView: state.family.length > 0 }),
+        summary: summarise(p, { answers: state.answers, outlook: state.outlook, avoid: [...state.avoid], contradictions: state.contradictions, hasFamilyView: state.family.length > 0 || p.aspirations.some((a) => a.influence === "family"),
+          excludedAspirations: excludedAspirations(p, rejectsScienceOverall()) }),
       };
     },
   };

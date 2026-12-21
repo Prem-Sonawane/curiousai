@@ -190,6 +190,8 @@ type StrengthId = "persistence" | "explaining" | "organising" | "caring" | "maki
 
 ### 3.1 Shape
 
+> **Changed in the aspiration and cards update.** There is now an eleventh core question, Q12 (who or what inspires you), with one follow-up of its own. The interview is 12 to 16 questions.
+
 - 10 core questions, 1 conditional question (Q10) and 0 to 3 follow-ups: **11 to 14 questions, about 10 to 12 minutes**.
 - One question per screen, with a progress indicator, a back button and a "not sure" choice.
 - Order of tap options is shuffled per session, so no field always comes first.
@@ -566,6 +568,8 @@ Confidence describes the **amount of evidence**, not the chance of success. Use 
 | none | Not shown as a match | Anything else |
 
 ### 5.5 Eight exploration cards
+
+> **Changed in the aspiration and cards update.** Six cards are shown first, and two more on request. The student still ranks five. Role models and imagined professions are a separate dimension that can affect the order and variety of cards, never a fit, confidence label, stream or badge. See [DEVELOPMENT_UPDATE.md](DEVELOPMENT_UPDATE.md).
 
 The student sees eight cards and ranks five of them.
 

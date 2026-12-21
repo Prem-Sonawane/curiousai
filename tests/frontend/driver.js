@@ -59,6 +59,39 @@ const session = (v, extra) => ({
 const request = (v, status) => ({ name: v, age: v, phone: v, email: v, city: v, status });
 const clearChat = () => $("chatFeed").replaceChildren();
 
+// WCAG contrast between two computed colours.
+function contrast(a, b) {
+  const light = (c) => {
+    const [r, g, b] = c.match(/[\d.]+/g).map((n) => { const x = n / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [x, y] = [light(a), light(b)].sort((m, n) => n - m);
+  return (x + 0.05) / (y + 0.05);
+}
+
+// The real cards and detailed view in a 360-pixel-wide page, where the phone styles apply.
+async function checkSmallScreen() {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "position:fixed;left:0;top:0;width:360px;height:740px;border:0";
+  document.body.append(frame);
+  const doc = frame.contentDocument;
+  doc.documentElement.dataset.theme = "light";
+  const css = doc.createElement("link"); css.rel = "stylesheet"; css.href = "/style.css";
+  const loaded = new Promise((resolve) => { css.onload = resolve; });
+  doc.head.append(css); await loaded;
+  doc.body.append(doc.importNode($("sec-professions"), true));
+  const dialog = doc.querySelector("dialog");
+  const cards = [...doc.querySelectorAll(".explore-card")];
+  const lefts = new Set(cards.map((c) => Math.round(c.getBoundingClientRect().left)));
+  check(lefts.size === 1 && cards.every((c) => c.getBoundingClientRect().right <= 361 && c.scrollWidth <= c.clientWidth), `phone cards: ${[...lefts]} ${cards.map((c) => c.getBoundingClientRect().right)}`);
+  check(doc.documentElement.scrollWidth <= 360, `page scrolls sideways: ${doc.documentElement.scrollWidth}`);
+  check([...doc.querySelectorAll(".explore-card button")].every((b) => b.getBoundingClientRect().height >= 44), "touch targets");
+  dialog.showModal();
+  const box = dialog.getBoundingClientRect();
+  check(Math.round(box.width) === 360 && dialog.scrollWidth <= dialog.clientWidth + 1, `phone detail: ${box.width} ${dialog.scrollWidth}`);
+  frame.remove();
+}
+
 const visible = (id) => !$(id).classList.contains("hidden");
 
 async function run() {
@@ -93,7 +126,7 @@ async function run() {
   await record("interview: full test-student flow in typed chat", async () => {
     await atQuestion("Q01");
     check(S.convMode === "chat" && visible("chatCompose") && !visible("chatMicZone"), "typed chat is not the default");
-    check($("convProgress").textContent === "Discovery conversation: 1 of about 12", "progress");
+    check($("convProgress").textContent === "Discovery conversation: 1 of about 13", "progress");
     check(conversationAdapter.name === "mock", "test mode must use the mock adapter");
     check(feedText().includes("Hi Test Student!"), "greeting");
 
@@ -120,7 +153,13 @@ async function run() {
     await send(["Drew or designed something"], "Q06");
     chip("Something else").click();
     check(document.activeElement === $("chatTA"), "'Something else' should focus the text box");
-    chip("Redesign the posters and display").click(); await atQuestion("Q07"); // single choice sends at once
+    chip("Redesign the posters and display").click(); await atQuestion("Q12"); // single choice sends at once
+
+    // Role models: a name leads to "why", not to that person's job.
+    check(feedText().includes("whose professional journey inspires you"), "aspiration question");
+    $("chatTA").value = "I admire Shah Rukh Khan"; $("sendBtn").click(); await atQuestion("FU-ASPIRE");
+    check(feedText().includes("What inspires you most about Shah Rukh Khan?") && chip("Performing") && chip("Building a business"), "aspiration follow-up");
+    await send(["Building a business", "I admire them, but want a different path"], "Q07");
     await send(["Working with your hands", "Finding your own way"], "Q08");
     await send(["Creating something new", "Making my own decisions"], "Q09");
 
@@ -137,10 +176,20 @@ async function run() {
     await until(() => $("btnInterviewContinue"), "summary");
 
     const summary = document.querySelector(".interview-summary").textContent;
+    check(summary.includes("Shah Rukh Khan: building a business; you want a different path"), "aspiration in the summary");
     check(summary.includes("designing") && summary.includes("What is still open") && summary.includes("not a result"), "summary");
     check(!/PCM|PCB|stream|you should/i.test(summary), "summary recommends something");
     check($("sec-aptitude").classList.contains("hidden-section"), "aptitude opened before the student continued");
     check(S.careerProfile.interests.visual_design.value === 1 && S.ruledOut.clusterIds.join() === "finance", "profile not handed over");
+    // Changing the answer about inspiration replaces it and leaves everything else alone.
+    const scored = JSON.stringify(S.careerProfile.evidence);
+    $("btnChangeInspiration").click(); await atQuestion("Q12");
+    check(!document.querySelector(".interview-summary"), "old summary still shown");
+    $("chatTA").value = "I want to be a chef"; $("sendBtn").click(); await atQuestion("FU-ASPIRE");
+    await send(["Creativity", "My own"], null);
+    await until(() => $("btnInterviewContinue"), "summary after a change");
+    const changedText = document.querySelector(".interview-summary").textContent;
+    check(changedText.includes("Chef: creativity") && !changedText.includes("Shah Rukh Khan") && JSON.stringify(S.careerProfile.evidence) === scored, "changed aspiration");
     $("btnInterviewContinue").click(); await wait(700);
     check(!$("sec-aptitude").classList.contains("hidden-section") && S.convDone, "activity did not start");
 
@@ -192,21 +241,64 @@ async function run() {
     const titles = cards().map((c) => c.querySelector("h3").textContent);
     const add = (i) => cards()[i].querySelector(".explore-pick").click();
     const press = (row, action) => document.querySelectorAll("#rankList .rank-row")[row].querySelector(`[data-action="${action}"]`).click();
-    check(!$("sec-professions").classList.contains("hidden-section") && titles.length === 8 && new Set(titles).size === 8, `cards: ${titles}`);
+    check(!$("sec-professions").classList.contains("hidden-section") && titles.length === 6 && new Set(titles).size === 6, `cards: ${titles}`);
     check(titles.some((t) => /designer|artist/i.test(t)), "a design student should see design careers");
+    check(titles.includes("Chef"), `the profession the student named is missing: ${titles}`);
     for (const c of cards()) {
-      check(/A career to explore|Something different to explore/.test(c.textContent) && c.textContent.includes("Useful skills to explore")
-        && c.textContent.includes("What you could explore after Class 10") && c.querySelectorAll("ul")[0].children.length >= 2, `card content: ${c.textContent}`);
+      const words = c.querySelector(".explore-summary").textContent.split(/\s+/).length;
+      check(words >= 12 && words <= 18, `${words} words: ${c.textContent}`);
+      check(c.querySelectorAll("h3").length === 1 && c.querySelectorAll(".explore-reason").length === 1 && c.querySelector(".explore-area").textContent
+        && c.querySelector(".explore-open").textContent === "Explore Career" && !c.querySelector("ul, ol, h4"), `card content: ${c.textContent}`);
+      check(!/Skills|Class 10|Class 11/i.test(c.textContent), `card is too detailed: ${c.textContent}`);
       check(!/PCM|PCB|stream|perfect|\d ?%|I love drawing/i.test(c.textContent), `card text: ${c.textContent}`);
     }
     check($("btnRankContinue").disabled && $("btnRankReset").disabled, "buttons before choosing");
+
+    // ---- The detailed view ----
+    const dialog = $("careerDialog");
+    const chef = cards().find((c) => c.querySelector("h3").textContent === "Chef");
+    check(!dialog.open, "detailed view open by itself");
+    chef.querySelector(".explore-open").focus(); chef.querySelector(".explore-open").click();
+    check(dialog.open && $("careerDialogTitle").textContent === "Chef" && document.activeElement === $("careerDialogTitle"), "detailed view did not open");
+    check([...dialog.querySelectorAll("h4")].map((n) => n.textContent).filter((t) => !t.startsWith("Why")).join("|")
+      === "What people in this career do|Skills involved|School subjects that connect|How people often get there|Where people work|What you could do now", "detail sections");
+    check([...dialog.querySelectorAll("ul, ol")].every((l) => l.children.length >= 1) && dialog.textContent.includes("imagined yourself in this profession"), "detail content");
+    check(!/PCM|PCB|stream|perfect|\d ?%/i.test(dialog.textContent), "detail text");
+
+    // ---- Saving ----
+    const frozen = JSON.stringify([S.careerProfile, S.ruledOut]);
+    dialog.querySelector(".explore-save").click();
+    const savedNames = () => [...document.querySelectorAll("#savedList button")].map((n) => n.textContent).join();
+    check(savedNames() === "Chef" && chef.querySelector(".explore-save").getAttribute("aria-pressed") === "true" && S.savedCareerIds.join() === "chef", "save from the detailed view");
+    dialog.querySelector(".detail-close").click(); await wait(20);
+    check(!dialog.open && document.activeElement === chef.querySelector(".explore-open"), "close, and return to the card");
+    cards()[0].querySelector(".explore-save").click(); chef.querySelector(".explore-save").click();
+    check(!savedNames().includes("Chef") && S.savedCareerIds.length === 1 && visible("savedList") && !visible("savedEmpty"), "unsave");
+    check(JSON.stringify([S.careerProfile, S.ruledOut]) === frozen && ranked().length === 0, "saving changed the profile or the ranking");
+    document.querySelector("#savedList button").click();
+    check(dialog.open && $("careerDialogTitle").textContent === titles[0], "open a saved career");
+    dialog.dispatchEvent(new MouseEvent("click", { bubbles: true })); // the area around it
+    check(!dialog.open, "click outside to close");
+    cards()[0].querySelector(".explore-save").click();
+    check(visible("savedEmpty") && !savedNames(), "empty saved list");
+
+    // ---- Themes and small screens ----
+    const theme = document.documentElement.dataset.theme;
+    const looks = ["light", "dark"].map((name) => {
+      document.documentElement.dataset.theme = name;
+      const card = getComputedStyle(cards()[0]); const open = getComputedStyle(cards()[0].querySelector(".explore-open"));
+      return { name, card: contrast(card.color, card.backgroundColor), button: contrast(open.color, open.backgroundColor), back: card.backgroundColor };
+    });
+    document.documentElement.dataset.theme = theme;
+    check(looks[0].back !== looks[1].back && looks.every((l) => l.card >= 7 && l.button >= 7), `themes: ${JSON.stringify(looks)}`);
+    await checkSmallScreen();
     [0, 1, 2, 3].forEach(add);
     check($("btnRankContinue").disabled && $("rankCount").textContent === "4 of 5 chosen", "four is not enough");
     add(4);
     check(!$("btnRankContinue").disabled && ranked().join() === titles.slice(0, 5).join(), "five chosen");
     add(5);
     check(ranked().length === 5 && $("rankStatus").textContent.includes("already have five"), "sixth card accepted");
-    check(cards()[5].querySelector(".explore-pick").textContent.startsWith("You have five"), "the card itself should say the list is full");
+    check(cards()[5].querySelector(".explore-pick").textContent === "Top five is full", "the card itself should say the list is full");
     press(1, "up");
     check(ranked()[0] === titles[1] && document.activeElement.dataset.action === "down", "move up and keep focus");
     press(0, "down"); press(4, "remove");
@@ -214,6 +306,9 @@ async function run() {
     check(cards()[4].querySelector(".explore-pick").getAttribute("aria-pressed") === "false" && cards()[0].classList.contains("selected"), "card state");
     $("btnRankReset").click();
     check(ranked().length === 0 && !document.querySelector(".explore-card.selected"), "reset");
+    $("btnMoreCareers").click(); // two more, only when asked
+    titles.push(...cards().slice(6).map((c) => c.querySelector("h3").textContent));
+    check(new Set(titles).size === 8 && !visible("btnMoreCareers") && document.activeElement === cards()[6].querySelector(".explore-open"), `more: ${titles}`);
     [7, 6, 5, 4, 3].forEach(add);
     $("btnRankContinue").click();
     const done = $("exploreDone").textContent;
@@ -304,13 +399,13 @@ async function run() {
     check(visible("exploreProblem") && !visible("exploreChoose") && $("exploreProblem").textContent.includes("Your answers are still here"), "error message");
     interviewEngine.buildExploration = buildExploration;
     $("exploreProblem").querySelector("button").click();
-    check(visible("exploreChoose") && cards().length === 8, "retry after an error");
+    check(visible("exploreChoose") && cards().length === 6, "retry after an error");
     const before = S.ruledOut;
     S.ruledOut = { clusterIds: ["engineering", "tech_data", "natural_sci", "health", "design", "media", "business", "finance", "humanities", "law_policy"], careerIds: [], science: false };
     startExploration();
     check($("exploreProblem").textContent.includes("not enough careers"), "too many areas avoided");
     $("exploreProblem").querySelector("button").click();
-    check(visible("exploreChoose") && cards().length === 8, "including avoided areas again");
+    check(visible("exploreChoose") && cards().length === 6, "including avoided areas again");
     S.ruledOut = before;
     check(networkLog.length === 0, `network used in local test mode: ${networkLog}`);
     check(typeof globalThis.gemini === "undefined", "the Gemini function still exists");
@@ -456,13 +551,16 @@ async function run() {
 
   S.scores = { ...NUMBERS };
   await surface("career cards and ranking", (v) => {
-    const card = (n) => ({ id: `c${n}`, title: v, area: v, label: v, reasonsTitle: v, reasons: [v, v], description: v, skills: [v], next: [v], note: v });
-    exploration = { mode: "x", intro: [], cards: [card(1), card(2)] };
+    const card = (n) => ({ id: `c${n}`, title: v, area: v, areaId: v, summary: v, reason: v, reasonsTitle: v, reasons: [v, v], description: v,
+      skills: [v], subjects: [v], pathway: [v], workplaces: [v], next: [v], note: v });
+    exploration = { mode: "x", intro: [], cards: [card(1), card(2)], more: [] };
     ranking = interviewEngine.createRanking(["c1", "c2"]);
+    saved = interviewEngine.createSaved(["c1", "c2"]);
     $("exploreGrid").replaceChildren(...exploration.cards.map(careerCard));
-    pickCareer("c1");
-    return $("exploreChoose");
-  }, { times: 2 * 10 + 2 }); // ten places on each card, the ranked title and the status line
+    saveCareer("c1"); pickCareer("c1"); openCareer("c1");
+    return $("sec-professions");
+  }, { times: 2 * 5 + 2 + 12 }); // five on each card; the ranked and saved lists; twelve in the detailed view
+  closeCareer();
 
   // ---- Report ----
   S.ranked = [0, 1]; S.pool = pool("x");

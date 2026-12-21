@@ -9,7 +9,8 @@
 //
 // Only the interview decides which directions can appear. Reasoning results can change how
 // strong the lead looks, but never add a direction. A ranked career can support a direction
-// but never creates one. A student who rejected Science is never shown a Science direction.
+// but never creates one. Role models and imagined professions never count towards a direction or
+// its badge: they are only mentioned once the interview has supported it. A student who rejected Science is never shown a Science direction.
 
 import { CLUSTERS, STREAM_SUBJECT_WEIGHTS } from "./taxonomy.mjs";
 import { STREAMS } from "./vocabulary.mjs";
@@ -20,6 +21,7 @@ import { answerFingerprint, toEngineInput } from "./profile.mjs";
 import { scoreClusters } from "./score-clusters.mjs";
 import { scoreStreams } from "./score-streams.mjs";
 import { isScienceCareer } from "./select-cards.mjs";
+import { QUALITIES, aspirationSupport } from "./aspirations.mjs";
 
 export const DIRECTION_RULES = Object.freeze({
   strongLead: 10,          // points ahead of the next direction the student has not rejected
@@ -87,8 +89,10 @@ export function recommendStudyDirection(profile, { ruledOut = {}, rankedIds = []
   const total = evidence.reduce((a, b) => a + b, 0);
   const segments = shown.map((id, i) => ({ id, share: total ? evidence[i] / total : 0 }));
 
-  // Which directions can be named comes from the interview alone.
-  const named = scoreStreams(interviewOnly).streamOutcome.streams.filter(allowed).sort((a, b) => fitOf(b) - fitOf(a));
+  // Which directions can be named, and which one comes first, is decided by the interview alone.
+  const interview = scoreStreams(interviewOnly);
+  const interviewFit = (stream) => interview.streamScores.find((s) => s.streamId === stream).fit;
+  const named = interview.streamOutcome.streams.filter(allowed).sort((a, b) => interviewFit(b) - interviewFit(a));
   const base = { rejectedScience, segments, reasons: [], alternativeReasons: [], alternative: null };
   if (!named.length) {
     return { ...base, state: "mixed", badge: null, primary: null, mixText: mixDescription(input, areas) };
@@ -109,12 +113,17 @@ export function recommendStudyDirection(profile, { ruledOut = {}, rankedIds = []
   const strong = !alternative && !unresolved && lead >= RULES.strongLead && strongArea && likedSubjects.length > 0
     && styleFits && aligned >= RULES.rankedAligned;
 
+  // Worked out after the badge, so it cannot affect it.
+  const aspired = aspirationSupport(input.aspirations, {
+    scores: new Map(scoreClusters(interviewOnly).map((c) => [c.clusterId, c])), avoided, rejectedScience, isScienceArea,
+  });
+
   return {
     ...base,
     state: strong ? "strong" : "moderate",
     badge: strong ? BADGES.strong : BADGES.moderate,
     primary, alternative, mixText: "",
-    reasons: reasonsFor(primary, { input, linked: linkedAreas(primary), likedSubjects, aligned, styleArea: styleFits ? strongArea : null }),
+    reasons: reasonsFor(primary, { input, linked: linkedAreas(primary), likedSubjects, aligned, styleArea: styleFits ? strongArea : null, aspired }),
     alternativeReasons: alternative ? reasonsFor(alternative, {
       input, linked: linkedAreas(alternative), aligned: 0, styleArea: null,
       likedSubjects: Object.keys(STREAM_SUBJECT_WEIGHTS[alternative]).filter((s) => (input.values.subject[s] ?? 0) >= RULES.likedSubject),
@@ -122,7 +131,7 @@ export function recommendStudyDirection(profile, { ruledOut = {}, rankedIds = []
   };
 }
 
-function reasonsFor(stream, { input, linked, likedSubjects, aligned, styleArea }) {
+function reasonsFor(stream, { input, linked, likedSubjects, aligned, styleArea, aspired = new Map() }) {
   const reasons = [];
   if (linked.length) {
     reasons.push({
@@ -138,6 +147,12 @@ function reasonsFor(stream, { input, linked, likedSubjects, aligned, styleArea }
   }
   if (aligned) reasons.push({ id: `ranked:${aligned}`, text: `${aligned} of the five careers you chose connect${aligned === 1 ? "s" : ""} to this direction.` });
   // Supporting only: listed after the interview reasons, never on its own.
+  const inspired = linked.map((c) => aspired.get(c.clusterId)).find(Boolean);
+  if (reasons.length && inspired) {
+    reasons.push(inspired.basis.kind === "quality"
+      ? { id: `aspiration:${inspired.basis.id}`, text: `What inspires you, ${QUALITIES[inspired.basis.id].label}, connects to this direction too.` }
+      : { id: "aspiration:work", text: "The work you have imagined for yourself connects to this direction too." });
+  }
   const helped = linked[0] && Object.entries(CLUSTERS[linked[0].clusterId].weights.aptitude)
     .filter(([id]) => (input.values.aptitude[id] ?? 0) > 0).sort((a, b) => b[1] - a[1])[0]?.[0];
   if (reasons.length && helped) reasons.push({ id: `aptitude:${helped}`, text: `You also seemed comfortable with ${DOMAIN_LABELS[helped].toLowerCase()} in the reasoning activity.` });

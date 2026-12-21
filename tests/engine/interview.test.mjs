@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MAX_FOLLOW_UPS, MAX_QUESTIONS, createInterview } from "../../public/engine/interview.mjs";
-import { CORE_QUESTIONS, PROBES, clarifyQuestion, contradictionQuestion, gapQuestion, reasonQuestion } from "../../public/engine/questions.mjs";
+import { CORE_QUESTIONS, PROBES, aspirationQuestion, clarifyQuestion, contradictionQuestion, gapQuestion, reasonQuestion } from "../../public/engine/questions.mjs";
 import { areasFromText, isVague, rejectsScience, signalsFromText } from "../../public/engine/signals.mjs";
 import { needsSupport } from "../../public/engine/safety.mjs";
 import { CLUSTER_IDS } from "../../public/engine/taxonomy.mjs";
@@ -38,11 +38,12 @@ function run(script = {}, sessionId = "test") {
 const allQuestions = [
   ...CORE_QUESTIONS, ...PROBES,
   ...CORE_QUESTIONS.filter((q) => ["Q02", "Q03", "Q05"].includes(q.id)).map(clarifyQuestion),
+  ...[{ type: "person", field: "media", figureId: "shah_rukh_khan" }, { type: "known_person" }, { type: "profession" }, { type: "profession", clusterId: "design" }].map((a) => aspirationQuestion([a])),
   ...INTERESTS.map(contradictionQuestion), ...CLUSTER_IDS.map(reasonQuestion), gapQuestion("design", "health"),
 ];
 
-test("there are 10 core questions, and every question is well formed", () => {
-  assert.equal(CORE_QUESTIONS.length, 10);
+test("there are 11 core questions, and every question is well formed", () => {
+  assert.equal(CORE_QUESTIONS.length, 11);
   const allowed = { interest: INTERESTS, liking: SUBJECTS, confidence: SUBJECTS, style: WORK_STYLES, motivation: MOTIVATIONS };
   for (const q of allQuestions) {
     assert.equal(q.text.match(/\?/g)?.length, 1, `${q.id} must ask one question`);
@@ -75,9 +76,9 @@ for (const [name, { script, top, probe, streams }] of Object.entries(STUDENTS)) 
     assert.equal(r.top, top);
     assert.ok(r.ids.includes(probe), `${r.ids}`);
     assert.deepEqual(r.outcome.streams, streams);
-    assert.equal(r.ids.length, 11);
+    assert.equal(r.ids.length, 12);
     assert.equal(r.profile.interviewStatus, "complete");
-    assert.equal(selectCards(r.profile, { ruledOut: r.ruledOut }).cards.length, 8);
+    assert.equal(selectCards(r.profile, { ruledOut: r.ruledOut }).cards.length, 6);
   });
 }
 
@@ -166,9 +167,9 @@ test("naming a job is curiosity, not proof of interest", () => {
 
 // --- Limits ---
 
-test("never more than 14 questions or 3 follow-ups, whatever is answered", () => {
+test("never more than 16 questions, 3 scored follow-ups or 1 about a role model, whatever is answered", () => {
   const next = random(99);
-  const texts = ["yes", "idk", "I love coding but hate drawing", "doctor", "my father wants law", "cricket", "asdf", "science nahi", "maths is hard", ""];
+  const texts = ["yes", "idk", "I love coding but hate drawing", "doctor", "my father wants law", "cricket", "asdf", "science nahi", "maths is hard", "", "Virat Kohli", "I want to be a pilot"];
   const seen = new Set();
   for (let i = 0; i < 4000; i++) {
     const interview = createInterview({ sessionId: `s${i}` });
@@ -186,27 +187,27 @@ test("never more than 14 questions or 3 follow-ups, whatever is answered", () =>
     }
     const ids = interview.askedIds();
     ids.forEach((id) => seen.add(id));
-    assert.ok(ids.length >= 11 && ids.length <= MAX_QUESTIONS, `${ids.length}`);
-    assert.ok(ids.filter((id) => id.startsWith("FU-")).length <= MAX_FOLLOW_UPS);
+    assert.ok(ids.length >= 12 && ids.length <= MAX_QUESTIONS, `${ids.length}`);
+    assert.ok(ids.filter((id) => id.startsWith("FU-") && id !== "FU-ASPIRE").length <= MAX_FOLLOW_UPS);
     assert.equal(new Set(ids).size, ids.length, `repeated question: ${ids}`);
     for (const q of CORE_QUESTIONS) assert.ok(ids.includes(q.id), `${q.id} was skipped`);
     assert.equal(ids.filter((id) => id.startsWith("Q10")).length, 1);
     const { profile } = interview.result();
     assert.deepEqual(toEngineInput(profile).ignored, []); // the scoring code understands all of it
   }
-  for (const id of ["FU-CONTRA", "FU-REASON", "FU-GAP", "FU-CLARIFY-Q02", ...PROBES.map((p) => p.id)]) assert.ok(seen.has(id), `${id} never asked`);
+  for (const id of ["FU-CONTRA", "FU-ASPIRE", "FU-REASON", "FU-GAP", "FU-CLARIFY-Q02", ...PROBES.map((p) => p.id)]) assert.ok(seen.has(id), `${id} never asked`);
 });
 
-test("the 14-question limit is reached and holds", () => {
-  const r = run({ Q02: type("yes"), Q03: type("ok"), Q05: type("idk") });
-  assert.equal(r.ids.length, 14);
+test("the 16-question limit is reached and holds", () => {
+  const r = run({ Q02: type("yes"), Q03: type("ok"), Q05: type("idk"), Q12: type("Virat Kohli") });
+  assert.equal(r.ids.length, 16);
   assert.equal(r.interview.current(), null);
   assert.equal(r.interview.answer(type("more")).type, "finished");
-  assert.deepEqual(r.interview.progress(), { number: 14, about: 14 });
+  assert.deepEqual(r.interview.progress(), { number: 16, about: 16 });
 });
 
-test("progress starts at 1 of about 12", () => {
-  assert.deepEqual(createInterview().progress(), { number: 1, about: 12 });
+test("progress starts at 1 of about 13", () => {
+  assert.deepEqual(createInterview().progress(), { number: 1, about: 13 });
 });
 
 // --- Signals ---

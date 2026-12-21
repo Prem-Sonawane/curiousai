@@ -298,13 +298,16 @@
       <div class="sec-head">
         <div class="sec-badge">MODULE 03</div>
         <h2 class="sec-title">Careers to Explore</h2>
-        <p class="sec-desc">Read the cards, then choose five you would like to know more about and put them in order.</p>
+        <p class="sec-desc">Open the ones that catch your eye, save the ones you like, then choose your top five.</p>
       </div>
       <div class="explore-message hidden" id="exploreProblem" role="alert"></div>
       <div class="hidden" id="exploreChoose">
         <div class="explore-intro" id="exploreIntro"></div>
         <div class="explore-layout">
-          <div class="explore-grid" id="exploreGrid"></div>
+          <div>
+            <div class="explore-grid" id="exploreGrid"></div>
+            <button class="btn-prev explore-more" id="btnMoreCareers">Show more careers</button>
+          </div>
           <div class="rank-panel">
             <h3 id="rankHeading" tabindex="-1">Your top five</h3>
             <p class="rank-count" id="rankCount"></p>
@@ -312,10 +315,14 @@
             <p class="rank-status" id="rankStatus" role="status"></p>
             <button class="btn-next" id="btnRankContinue" disabled>Continue</button>
             <button class="btn-prev" id="btnRankReset" disabled>Clear my list</button>
+            <h3 class="saved-heading">Saved careers</h3>
+            <p class="rank-count" id="savedEmpty">Tap the heart on a card to keep it here. Saving does not change your results.</p>
+            <ul class="saved-list" id="savedList"></ul>
           </div>
         </div>
       </div>
       <div class="explore-message hidden" id="exploreDone" tabindex="-1"></div>
+      <dialog class="career-dialog" id="careerDialog" aria-labelledby="careerDialogTitle"></dialog>
     </section>
 
     <!-- ── SECTION 04: REPORT ── -->
