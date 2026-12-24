@@ -3,24 +3,32 @@
 // anything that fails a check is replaced by the engine's own wording.
 //
 // Adapter interface:
-//   { name, phrase(request, { signal }) -> Promise<string> }   // a JSON string
+//   { name, phrase(request, { signal }) -> Promise<string> }    // a JSON string
+//   optional: sendsAnswers (true if the student's last answer may be included, so the
+//             acknowledgement can respond to it), interpret(request, { signal }) -> Promise<object>
 //
-// The request never holds the student's name, contact details, IDs or own words. The question may
-// name a public figure the student mentioned, but only one from the fixed list in aspirations.mjs.
+// The request never holds the student's name, contact details or IDs. Only an adapter with
+// sendsAnswers receives the student's own words, after the page has removed their name and the
+// server has removed numbers and email addresses. The question may name a public figure the
+// student mentioned, but only one from the fixed list in aspirations.mjs.
 
 import { CAREERS } from "./careers.mjs";
 import { SUBJECT_LABELS } from "./labels.mjs";
+import { MAX_ANSWER, questionRef } from "./interpretation.mjs";
 
 const LIMITS = Object.freeze({ acknowledgement: 140, question: 260, summary: 240, facts: 2 });
 const TIMEOUT_MS = 6000;
+const INTERPRET_TIMEOUT_MS = 10000;
 
-export function buildRequest(question, context) {
+export function buildRequest(question, context, { withAnswer = false } = {}) {
   return Object.freeze({
     questionId: question.id,
+    question: questionRef(question),
     topic: question.topic,
     canonicalQuestion: question.text,
     answerSummary: context.summary.slice(0, LIMITS.summary),
     facts: context.facts.slice(0, LIMITS.facts),
+    ...(withAnswer ? { studentAnswer: String(context.lastAnswer ?? "").slice(0, MAX_ANSWER), covered: (context.covered ?? []).slice(-16) } : {}),
   });
 }
 
@@ -49,17 +57,51 @@ function mockAcknowledgement({ questionId, facts }) {
 }
 
 /**
- * PLACEHOLDER. Gemini must be called by an authenticated server endpoint, which does not
- * exist yet (F-02). Until then this always fails, so students see the engine's own
- * wording. Never put an API key or a direct Gemini call in browser code.
+ * Talks to the server endpoint (api/conversation.js), which alone holds the AI key and calls the
+ * AI. `send(body, { signal })` is the page's transport, so this file makes no request itself.
+ * Without one, every call fails and students see the engine's own wording.
  */
-export function createServerAdapter() {
+export function createServerAdapter({ send } = {}) {
+  const call = async (body, options) => {
+    if (typeof send !== "function") throw new Error("The server conversation adapter is not available");
+    return send(body, options);
+  };
   return {
     name: "server",
-    async phrase() {
-      throw new Error("The server conversation adapter is not available yet");
+    sendsAnswers: typeof send === "function",
+    async phrase(request, options) {
+      const reply = await call({ action: "phrase", request }, options);
+      if (typeof reply?.reply !== "string") throw new Error("invalid server reply");
+      return reply.reply;
+    },
+    async interpret(request, options) {
+      const reply = await call({ action: "interpret", request }, options);
+      if (!reply || typeof reply.interpretation !== "object") throw new Error("invalid server reply");
+      return reply.interpretation;
     },
   };
+}
+
+/**
+ * Asks an adapter to read one answer. Resolves to the raw reading, which interview.answer()
+ * checks, or undefined if there is none, so the rules read the answer instead. Never rejects.
+ */
+export async function interpretAnswer(adapter, question, text, { timeoutMs = INTERPRET_TIMEOUT_MS } = {}) {
+  if (typeof adapter?.interpret !== "function" || !String(text).trim()) return { interpretation: undefined, reason: "no_interpreter" };
+  const controller = new AbortController();
+  let timer;
+  try {
+    const interpretation = await Promise.race([
+      adapter.interpret({ question: questionRef(question), answer: String(text).trim().slice(0, MAX_ANSWER) }, { signal: controller.signal }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), timeoutMs); }),
+    ]);
+    return { interpretation, reason: null };
+  } catch (err) {
+    return { interpretation: undefined, reason: err?.message === "timeout" ? "timeout" : "error" };
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
 }
 
 // ---- Using an adapter safely ----
@@ -70,7 +112,7 @@ export async function phraseQuestion(adapter, question, context, { timeoutMs = T
   let timer;
   try {
     const raw = await Promise.race([
-      adapter.phrase(buildRequest(question, context), { signal: controller.signal }),
+      adapter.phrase(buildRequest(question, context, { withAnswer: adapter.sendsAnswers === true }), { signal: controller.signal }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), timeoutMs); }),
     ]);
     const checked = validateReply(raw, question, context);
@@ -149,7 +191,8 @@ export function validateReply(raw, question, context) {
   const all = `${acknowledgement} ${questionText}`;
   for (const [reason, pattern] of Object.entries(BLOCKED)) if (pattern.test(all)) return no(reason);
 
-  const allowed = `${question.text} ${context.facts.join(" ")}`;
+  // The student's own words may be echoed back, but nothing new may be brought in.
+  const allowed = `${question.text} ${context.facts.join(" ")} ${context.lastAnswer ?? ""}`;
   if (TOPIC_WORDS.some((w) => mentions(all, w) && !mentions(allowed, w))) return no("new_topic");
   const toThis = similarity(questionText, question.text);
   const toCovered = Math.max(0, ...context.covered.map((text) => similarity(questionText, text)));

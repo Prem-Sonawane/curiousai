@@ -13,8 +13,9 @@ import {
   CORE_QUESTIONS, PROBES, aspirationQuestion, clarifyQuestion, contradictionQuestion, gapQuestion, leadInterest, reasonQuestion,
 } from "./questions.mjs";
 import { MAX_ASPIRATIONS, KINDS, areasOf, aspiration, clarityOf, clearlyRejectsScience, describe, readAspirations } from "./aspirations.mjs";
-import { areasFromText, chosenOptions, isVague, rejectsScience, signalsFromText } from "./signals.mjs";
+import { areasFromText, chosenOptions, isUnsure, isVague, optionsFromText, rejectsScience, signalsFromText } from "./signals.mjs";
 import { needsSupport } from "./safety.mjs";
+import { allowedFor, validateInterpretation } from "./interpretation.mjs";
 import { summarise } from "./summary.mjs";
 
 export const MAX_QUESTIONS = 16;
@@ -31,11 +32,18 @@ const FACT_LABELS = { interest: INTEREST_LABELS, liking: SUBJECT_LABELS, motivat
  * the profile: the same answers always lead to the same questions and the same cards.
  *
  *   current()   the question to show, or null when the interview is finished
- *   answer({ selected, text })
- *               selected: { partKey: [optionId] }. Returns { type: "accepted" },
+ *   answer({ text, interpretation })
+ *               The student's own words, typed or spoken. The question's answer key turns them
+ *               into evidence. `interpretation` is an optional reply from an AI interpreter. It is
+ *               checked here (interpretation.mjs) and, if valid, becomes the reading, with the
+ *               rules as a cross-check (see answerInterpreted). Returns { type: "accepted" },
  *               { type: "empty" }, or { type: "support" } if the student may need help.
- *               Only "accepted" moves the interview on
+ *               Only "accepted" moves the interview on.
+ *               `selected: { partKey: [optionId] }` sets meanings directly. The conversation screen
+ *               never sends it: it is for tests and for answers recorded by the older version
  *   result()    { profile, ruledOut, summary }
+ *   transcript() every answer in the student's own words, with how it was read. Kept in memory for
+ *               traceability only: it is never part of the profile, the scores or the report
  *   reviseAspirations()  asks again who or what inspires the student and replaces that answer.
  *               Only after the last question. Returns whether it could
  */
@@ -49,6 +57,7 @@ export function createInterview({ sessionId = "" } = {}) {
     curious: [], family: [], avoid: new Set(), conditions: new Set(), strengths: [], exposure: [],
     outlook: null, scienceRejected: false,
     aspirations: [],    // role models and imagined professions, kept apart from the evidence
+    transcript: [],     // the student's own words, never scored or reported
     revising: false,
   };
   const lastAnswer = () => state.answers.at(-1);
@@ -165,19 +174,19 @@ export function createInterview({ sessionId = "" } = {}) {
       group, traitId: trait, sign: value, contribution: tidy(contribution),
       optionId: source.optionId ?? null,
       quote: source.word ?? null, // only the matched word, never the whole answer
-      extractedBy: "rule", certainty: source.certainty ?? "clear",
+      extractedBy: source.extractedBy ?? "rule", certainty: source.certainty ?? "clear",
     };
     state.evidence.push(record);
     return record.id;
   }
 
-  function applyOption(question, option) {
+  function applyOption(question, option, fromText = false) {
     if (option.lifestyle) state.lifestyle[option.lifestyle[0]] = option.lifestyle[1];
     if (option.outlook) state.outlook = option.outlook;
     if (option.curious && !state.curious.includes(option.curious)) state.curious.push(option.curious);
     if (option.avoid) state.avoid.add(option.avoid);
     if (option.avoidCondition) state.conditions.add(option.avoidCondition);
-    const source = { kind: question.id === "Q06" ? "scenario" : "tap", optionId: option.id, certainty: option.broad ? "tentative" : "clear" };
+    const source = { kind: fromText ? "free_text" : question.id === "Q06" ? "scenario" : "tap", optionId: option.id, certainty: option.broad ? "tentative" : "clear" };
     const ids = option.signals.map(([group, trait, value]) => addEvidence(question, group, trait, value, source)).filter(Boolean);
     if (option.strength) state.strengths.push({ strength: option.strength, basis: "described_example", evidenceIds: ids });
     if (option.ownReason) state.exposure.push({ role: AREA_LABELS[question.clusterId], relation: "other", ownReason: option.ownReason, evidenceIds: ids });
@@ -293,24 +302,35 @@ export function createInterview({ sessionId = "" } = {}) {
     if (how === "avoids" && item.clusterId) state.curious = state.curious.filter((id) => id !== item.clusterId);
   }
 
-  function answer({ selected, text = "" } = {}) {
+  function answer({ selected, text = "", interpretation } = {}) {
     if (!current) return { type: "finished" };
-    const typed = String(text).trim().slice(0, MAX_TEXT);
-    if (needsSupport(typed)) return { type: "support" };
-    const unsure = selected?.unsure === true;
-    const chosen = unsure ? [] : chosenOptions(current, selected);
-    if (!chosen.length && !typed && !unsure) return { type: "empty" };
+    const full = String(text).trim();
+    const typed = full.slice(0, MAX_TEXT);
+    const checked = interpretation !== undefined && typed && !selected ? validateInterpretation(interpretation, current, full) : null;
+    // A concern raised by either check pauses the interview. Neither can clear the other's.
+    if (needsSupport(typed) || checked?.value?.concern === true) return { type: "support" };
+    if (checked?.ok) return answerInterpreted(current, typed, checked.value);
+    const tapped = selected?.unsure === true ? [] : chosenOptions(current, selected);
+    const unsure = selected?.unsure === true || (typed !== "" && isUnsure(typed));
+    if (!tapped.length && !typed && !unsure) return { type: "empty" };
 
     const question = current;
-    const evidenceIds = chosen.flatMap(({ option }) => applyOption(question, option));
-    let understood = chosen.length > 0;
     const aspires = (question.answersAs ?? question.id) === "Q12";
+    // Own words are read with the question's answer key. Q12 has its own reader in aspirations.mjs.
+    const worded = tapped.length || !typed || question.id === "Q12" ? [] : optionsFromText(question, typed);
+    const chosen = [...tapped, ...worded];
+    const evidenceIds = tapped.flatMap(({ option }) => applyOption(question, option));
+    let understood = chosen.length > 0;
     if (aspires) understood = applyAspirations(question, chosen, typed);
     else if (typed && !(question.id === "Q11" && isVague(typed))) { // "no" to Q11 means nothing to avoid
       const fromText = applyText(question, typed);
       evidenceIds.push(...fromText.ids);
       understood ||= fromText.understood;
     }
+    // After the general word lists, so a trait they already found is not counted twice.
+    if (!aspires) evidenceIds.push(...worded.flatMap(({ option }) => applyOption(question, option, true)));
+    if (question.id === "Q09" && unsure && !state.outlook) state.outlook = "not_clear";
+    if (typed) state.transcript.push({ questionId: question.id, text: typed, readBy: "rules", reason: checked ? checked.reason : null, evidenceIds });
     const quality = understood ? "useful"
       : unsure ? "unsure"
       : question.id === "Q11" && isVague(typed) ? "useful"
@@ -327,6 +347,107 @@ export function createInterview({ sessionId = "" } = {}) {
     findContradictions();
     advance();
     return { type: "accepted", quality };
+  }
+
+  // ---- Answers read by an AI interpreter ----
+
+  // How much a piece of AI evidence counts. The question decides, as it does for the rules.
+  function worth(question, group, sign, certainty) {
+    const amount = allowedFor(question).groups[group];
+    return sign * (certainty === "tentative" && group === "interest" ? Math.min(amount, 0.3) : amount);
+  }
+
+  // The options a reading means, from the question's answer key, so state changes exactly as a tap would.
+  function optionsWhere(question, test) {
+    return question.parts.flatMap((part) => part.options.filter(test).map((option) => ({ part: part.key, option })));
+  }
+
+  /**
+   * Records an answer from a checked AI reading. The rules read the same words too:
+   *   - Evidence: the AI's reading counts. Where the rules read the opposite, it becomes tentative.
+   *     Where only the rules found something, it is added as tentative. Silence is never negative.
+   *   - Anything the student wants to avoid, from either reading, is kept. A "no" is never dropped.
+   *   - Science is set aside only for a clear personal no, from the AI or the strict rule.
+   *   - A family's wish is never the student's own, whichever reading noticed it.
+   */
+  function answerInterpreted(question, typed, v) {
+    const id = question.answersAs ?? question.id;
+    const allowed = allowedFor(question);
+
+    // The rules' reading of the same words, for comparison. Nothing is recorded yet.
+    const ruleOptions = question.id === "Q12" ? [] : optionsFromText(question, typed);
+    const ruleSignals = [
+      ...(question.textGroup && !["Q09", "Q11"].includes(id) ? signalsFromText(question.textGroup, question.textValue, typed) : []),
+      ...ruleOptions.flatMap(({ option }) => (option.signals ?? []).map(([group, trait, value]) => ({ group, trait, value, word: null, certainty: "clear" }))),
+    ].filter((s) => s.group in allowed.groups && question.id !== "FU-CONTRA");
+    const evidenceIds = [];
+    // "Not mentioned" is never evidence, in either direction.
+    const record = (group, trait, value, source) => { const e = value && addEvidence(question, group, trait, value, { kind: "free_text", ...source }); if (e) evidenceIds.push(e); };
+    for (const e of v.evidence) {
+      const rule = ruleSignals.find((s) => s.group === e.group && s.trait === e.trait);
+      const disagrees = rule && Math.sign(rule.value) !== e.sign;
+      const certainty = disagrees ? "tentative" : e.certainty;
+      record(e.group, e.trait, worth(question, e.group, e.sign, certainty), { word: e.quote, certainty, extractedBy: rule && !disagrees ? "ai+rule" : "ai" });
+    }
+    for (const s of ruleSignals) {
+      if (v.evidence.some((e) => e.group === s.group && e.trait === s.trait)) continue;
+      const value = s.group === "interest" ? Math.sign(s.value) * Math.min(Math.abs(s.value), 0.3) : s.value;
+      record(s.group, s.trait, value, { word: s.word, certainty: "tentative", extractedBy: "rule" });
+    }
+
+    // Science: a clear personal no only. Doubt or low confidence is never a rejection.
+    if (v.rejectsScience || clearlyRejectsScience(typed)) state.scienceRejected = true;
+
+    // Areas of work. The rules' list of family wishes is kept too.
+    const ruleAreas = areasFromText(typed);
+    const family = [...new Set([...v.family, ...ruleAreas.filter((a) => a.family).map((a) => a.clusterId)])];
+    for (const area of family) {
+      if (!state.family.includes(area)) state.family.push(area);
+      state.curious = state.curious.filter((c) => c !== area);
+    }
+    if (allowed.curious && question.id !== "FU-REASON") for (const area of v.curious) if (!family.includes(area) && !state.curious.includes(area)) state.curious.push(area);
+    if (allowed.avoid) for (const area of [...v.avoid, ...ruleAreas.filter((a) => !a.family && !a.positive).map((a) => a.clusterId)]) state.avoid.add(area);
+
+    // Everything else goes through the question's answer key, exactly like a tap.
+    const chosen = [
+      ...optionsWhere(question, (o) => v.avoidConditions.includes(o.avoidCondition)),
+      ...ruleOptions.filter(({ option }) => option.avoidCondition), // a "no" from the rules is kept
+      ...optionsWhere(question, (o) => o.strength && v.strengths.includes(o.strength)),
+      ...optionsWhere(question, (o) => o.lifestyle && v.lifestyle[o.lifestyle[0]] === o.lifestyle[1]),
+      ...optionsWhere(question, (o) => o.outlook && o.outlook === v.outlook),
+      ...optionsWhere(question, (o) => o.resolves && o.resolves === v.contradiction),
+      ...(question.id === "FU-REASON" && v.family.includes(question.clusterId) ? optionsWhere(question, (o) => o.family) : []),
+    ].filter((c, i, all) => all.findIndex((x) => x.option === c.option && x.part === c.part) === i);
+    for (const { option } of chosen) evidenceIds.push(...applyOption(question, option, true));
+    if (question.id === "FU-CONTRA" && !v.contradiction) resolve(question.trait, "mixed", []);
+    if (id === "Q09" && !state.outlook && v.quality === "unsure") state.outlook = "not_clear";
+
+    // Role models and imagined work. The AI reading replaces the rules' reading of the same answer.
+    let aspires = false;
+    if (question.id === "Q12") {
+      aspires = true;
+      state.aspirations = v.aspirations.map((a) => aspiration(a));
+    } else if (question.id === "FU-ASPIRE") {
+      aspires = true;
+      const own = explained(state.aspirations.filter((a) => a.influence !== "family"));
+      describeAll(own, { qualities: v.admired, similar: v.similarWork });
+      if (v.influence) for (const a of state.aspirations) if (a.type !== "person" && a.influence !== "family") a.influence = v.influence;
+    }
+
+    const understood = evidenceIds.length > 0 || chosen.length > 0 || family.length > 0 || state.scienceRejected
+      || (aspires && (state.aspirations.length > 0 || v.quality === "useful"));
+    const quality = understood ? "useful" : v.quality;
+    state.transcript.push({ questionId: question.id, text: typed, readBy: "ai", dropped: v.droppedCount, evidenceIds });
+    state.answers.push({
+      questionId: question.id, answersAs: id, topic: question.topic, quality,
+      options: chosen.map(({ part, option }) => ({ part, id: option.id, label: option.label })),
+      evidenceIds,
+      private: question.private === true || aspires || family.length > 0,
+    });
+    state.revising = false;
+    findContradictions();
+    advance();
+    return { type: "accepted", quality, readBy: "ai" };
   }
 
   // ---- Output ----
@@ -395,6 +516,9 @@ export function createInterview({ sessionId = "" } = {}) {
       summary: [interests.length && `Interests so far: ${interests.join(", ")}.`, liked.length && `Subjects enjoyed: ${liked.join(", ")}.`]
         .filter(Boolean).join(" "),
       covered: state.asked.slice(0, -1).map((q) => q.text),
+      // For an adapter allowed to see it, so the acknowledgement can respond to what was said.
+      // Never for a private answer, such as things to avoid or family wishes.
+      lastAnswer: state.revising || !last || last.private ? "" : state.transcript.at(-1)?.text ?? "",
     };
   }
 
@@ -437,6 +561,7 @@ export function createInterview({ sessionId = "" } = {}) {
     },
     askedIds: () => state.asked.map((q) => q.id),
     answers: () => structuredClone(state.answers),
+    transcript: () => structuredClone(state.transcript),
     result: () => {
       const p = profile();
       return {

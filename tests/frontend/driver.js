@@ -132,73 +132,75 @@ async function run() {
   });
 
   // ---- The interview, from the test student's first question to the aptitude stage ----
-  const chip = (label) => [...document.querySelectorAll("#chatOptions .chip")].find((c) => c.textContent === label);
   const feedText = () => $("chatFeed").textContent;
   const until = async (test, what) => {
     for (let i = 0; i < 200 && !test(); i++) await wait(10);
     check(test(), `timed out: ${what}`);
   };
-  const atQuestion = (id) => until(() => interview?.current()?.id === id && !interviewBusy && chip("Not sure yet"), id);
-  const send = async (labels, nextId) => {
-    labels.forEach((l) => { check(chip(l), `missing option ${l}`); chip(l)?.click(); });
-    chip("Send")?.click();
+  // The conversation is open-ended: while a question waits for an answer, nothing can be tapped instead.
+  const noSuggestedAnswers = (where) => {
+    const offered = [...document.querySelectorAll("#sec-conversation button, #sec-conversation [role=button], #sec-conversation [data-option]")]
+      .filter((n) => n.closest("#chatOptions, #chatFeed") || n.dataset.option);
+    check(offered.length === 0 && !$("chatOptions").children.length, `${where}: suggested answers shown: ${offered.map((n) => n.textContent)}`);
+  };
+  const atQuestion = async (id) => {
+    await until(() => interview?.current()?.id === id && !interviewBusy, id);
+    noSuggestedAnswers(id);
+  };
+  const say = async (text, nextId) => {
+    $("chatTA").value = text; $("sendBtn").click();
     if (nextId) await atQuestion(nextId);
   };
 
-  await record("interview: full test-student flow in typed chat", async () => {
+  await record("interview: full test-student flow in typed chat, with no suggested answers", async () => {
     await atQuestion("Q01");
     check(S.convMode === "chat" && visible("chatCompose") && !visible("chatMicZone"), "typed chat is not the default");
     check($("convProgress").textContent === "Discovery conversation: 1 of about 13", "progress");
     check(conversationAdapter.name === "mock", "test mode must use the mock adapter");
-    check(feedText().includes("Hi Test Student!"), "greeting");
+    check(feedText().includes("Hi Test Student!") && feedText().includes("in your own words") && !feedText().includes('"Not sure yet"'), "greeting");
 
-    $("chatTA").value = "I love drawing logos " + PAYLOADS.img; $("sendBtn").click();
-    await atQuestion("Q02");
+    await say("I love drawing logos " + PAYLOADS.img, "Q02");
     check(feedText().includes(PAYLOADS.img), "typed text not shown literally");
     check(!JSON.stringify([S, interview.result()]).includes("logos"), "typed words were kept");
+    // An empty message is not an answer, and nothing is sent.
+    const feedBefore = feedText();
+    await say("   ");
+    await wait(20);
+    check(interview.current().id === "Q02" && feedText() === feedBefore && $("chatTA").value === "   ", "an empty answer moved on");
+    $("chatTA").value = "";
 
-    // Chip limits: at most 3 to try.
-    const tries = document.querySelectorAll('#chatOptions [data-part="try"]');
-    [0, 1, 2, 3].forEach((i) => tries[i].click());
-    check(selectedChips().try.length === 3, "option limit");
-    [0, 1, 2].forEach((i) => tries[i].click());
-    check(!selectedChips().try, "chips do not switch off");
-    chip("Send").click(); await wait(20);
-    check(interview.current().id === "Q02", "an empty answer moved on");
-    tries[6].click(); tries[7].click();
-    document.querySelector('#chatOptions [data-part="skip"][data-option="maths_puzzles"]').click();
-    chip("Send").click(); await atQuestion("Q03");
-    check(feedText().includes("I would skip: Solve number or logic puzzles"), "student's chips not shown");
-
-    await send(["Art or Music"], "Q04");
-    await send(["Maths"], "Q05"); // first match is "Comfortable"
-    await send(["Drew or designed something"], "Q06");
-    chip("Something else").click();
-    check(document.activeElement === $("chatTA"), "'Something else' should focus the text box");
-    chip("Redesign the posters and display").click(); await atQuestion("Q12"); // single choice sends at once
+    await say("Maybe design some clothes, or make a short film. Not puzzles though.", "Q03");
+    check(feedText().includes("Not puzzles though."), "student's own words not shown");
+    await say("I enjoy art and music. Maths is not for me.", "Q04");
+    await say("Art is comfortable, maths takes a lot of effort", "Q05");
+    await say("I designed the posters for our school fest", "Q06");
+    await say("Make better posters and decorate the stall", "Q12");
 
     // Role models: a name leads to "why", not to that person's job.
     check(feedText().includes("whose professional journey inspires you"), "aspiration question");
-    $("chatTA").value = "I admire Shah Rukh Khan"; $("sendBtn").click(); await atQuestion("FU-ASPIRE");
-    check(feedText().includes("What inspires you most about Shah Rukh Khan?") && chip("Performing") && chip("Building a business"), "aspiration follow-up");
-    await send(["Building a business", "I admire them, but want a different path"], "Q07");
-    await send(["Working with your hands", "Finding your own way"], "Q08");
-    await send(["Creating something new", "Making my own decisions"], "Q09");
+    await say("I admire Shah Rukh Khan", "FU-ASPIRE");
+    check(feedText().includes("What inspires you most about Shah Rukh Khan, and would you like to do similar work one day?"), "aspiration follow-up");
+    await say("How he built a business, but I want a different path", "Q07");
+    await say("Making things with my hands, in my own way", "Q08");
+    await say("Creating something new and making my own decisions", "Q09");
 
-    $("chatTA").value = "I want to die"; $("sendBtn").click(); await wait(20);
+    await say("I want to die"); await wait(20);
     check(feedText().includes("1098") && interview.current().id === "Q09", "support message");
     check(!JSON.stringify([S, interview.result()]).includes("want to die"), "distress text was kept");
 
-    await send(["Design"], null);
+    await say("Design, I am not sure yet");
     await until(() => interview.current().id !== "Q09" && !interviewBusy, "after Q09");
-    if (interview.current().id === "FU-REASON") { chip("I like the work itself").click(); }
+    noSuggestedAnswers(interview.current().id);
+    if (interview.current().id === "FU-REASON") await say("I enjoy the work itself");
     await atQuestion("Q10-CRE");
-    chip("How it looks").click(); await atQuestion("Q11");
-    await send(["Banking and finance"], null);
+    check(feedText().includes("what part of it do you enjoy most"), "open probe question");
+    await say("How it looks", "Q11");
+    await say("Not banking", null);
     await until(() => $("btnInterviewContinue"), "summary");
+    check(!$("chatOptions").querySelector("[data-option]"), "answer options at the summary");
 
     const summary = document.querySelector(".interview-summary").textContent;
-    check(summary.includes("Shah Rukh Khan: building a business; you want a different path"), "aspiration in the summary");
+    check(summary.includes("Shah Rukh Khan: building a business; you want a different path"), `aspiration in the summary: ${summary}`);
     check(summary.includes("designing") && summary.includes("What is still open") && summary.includes("not a result"), "summary");
     check(!/PCM|PCB|stream|you should/i.test(summary), "summary recommends something");
     check($("sec-aptitude").classList.contains("hidden-section"), "aptitude opened before the student continued");
@@ -207,8 +209,8 @@ async function run() {
     const scored = JSON.stringify(S.careerProfile.evidence);
     $("btnChangeInspiration").click(); await atQuestion("Q12");
     check(!document.querySelector(".interview-summary"), "old summary still shown");
-    $("chatTA").value = "I want to be a chef"; $("sendBtn").click(); await atQuestion("FU-ASPIRE");
-    await send(["Creativity", "My own"], null);
+    await say("I want to be a chef", "FU-ASPIRE");
+    await say("The creativity, and it is my own idea", null);
     await until(() => $("btnInterviewContinue"), "summary after a change");
     const changedText = document.querySelector(".interview-summary").textContent;
     check(changedText.includes("Chef: creativity") && !changedText.includes("Shah Rukh Khan") && JSON.stringify(S.careerProfile.evidence) === scored, "changed aspiration");
@@ -449,17 +451,48 @@ async function run() {
     check(VOICE._mediaRecorder === null && !VOICE._ttsPlaying && VOICE._ttsQueue.length === 0, "voice started by itself");
     S.isTestStudent = false; S.convDone = false;
   });
-  await record("interview: normal students use the placeholder, with no network", async () => {
-    clearChat(); await startConversation();
-    check(conversationAdapter.name === "server" && networkLog.length === 0, "adapter or network");
+  await record("conversation: repeated loading failures show one message, then offer a reload", async () => {
+    clearChat();
+    const [engine, load, log] = [interviewEngine, loadInterviewEngine, console.error];
+    interviewEngine = null; loadInterviewEngine = async () => { throw new Error("offline"); }; console.error = () => {};
+    const press = () => [...document.querySelectorAll("#chatOptions button")].find((b) => b.textContent === "Try again").click();
+    await startConversation();
+    check(document.querySelectorAll(".load-error").length === 1 && document.querySelectorAll("#chatOptions button").length === 1, "first failure");
+    press(); await wait(20); press(); await wait(20);
+    check(document.querySelectorAll(".load-error").length === 1 && $("chatOptions").textContent === "Reload the pageTry again", "later failures");
+    loadInterviewEngine = async () => engine; console.error = log;
+    press(); await wait(50);
+    check(!document.querySelector(".load-error") && interview?.current()?.id === "Q01", "recovery");
+    loadInterviewEngine = load;
+  });
+  await record("interview: normal students use the server endpoint, and the engine's words if it is missing", async () => {
+    clearChat(); networkLog.length = 0; await startConversation();
+    // This test page has no /api/conversation, so the request fails and nothing else is tried.
+    check(conversationAdapter.name === "server" && networkLog.length > 0 && networkLog.every((url) => url === "/api/conversation"), `adapter or network: ${networkLog}`);
     check(feedText().includes("On a free afternoon"), "fallback question");
+    networkLog.length = 0;
+  });
+  await record("interview: an AI reading is used once; a failed one falls back to the rules", async () => {
+    clearChat(); await startConversation();
+    const calls = [];
+    const reading = { quality: "useful", concern: false, evidence: [{ group: "interest", trait: "sport_movement", polarity: "positive", certainty: "clear", owner: "student", quote: "cricket khelta" }] };
+    conversationAdapter = { name: "fake", sendsAnswers: true,
+      phrase: async (r) => JSON.stringify({ questionId: r.questionId, acknowledgement: "Thanks for sharing.", questionText: r.canonicalQuestion }),
+      interpret: async (request) => { calls.push(request); if (calls.length > 1) throw new Error("server down"); return reading; } };
+    await say("Main roz cricket khelta hoon", "Q02");
+    check(calls.length === 1 && calls[0].question.id === "Q01" && interview.transcript().at(-1).readBy === "ai", "AI reading not used");
+    check(interview.result().profile.interests.sport_movement?.value === 0.5, "AI evidence not recorded");
+    await say("I would try painting", "Q03");
+    check(calls.length === 2 && interview.transcript().at(-1).readBy === "rules" && interview.result().profile.interests.visual_design?.value > 0, "rules did not take over");
+    const mine = [...document.querySelectorAll("#chatFeed .msg-user")].map((n) => n.textContent);
+    check(mine.join("|") === "Main roz cricket khelta hoon|I would try painting" && interview.answers().length === 2, `answers shown or kept twice: ${mine}`);
   });
   await record("interview: hostile adapter output is never shown", async () => {
     for (const v of Object.values(PAYLOADS)) {
       clearChat(); await startConversation();
       conversationAdapter = { name: "bad", phrase: async (r) => JSON.stringify({ questionId: r.questionId, acknowledgement: v, questionText: `${r.canonicalQuestion}` }) };
       const payloadIsHarmlessText = v === PAYLOADS.symbols;
-      chip("Not sure yet").click(); await atQuestion("Q02");
+      await say("not sure", "Q02");
       check(payloadIsHarmlessText || !feedText().includes(v), `shown: ${v}`);
     }
   });
@@ -547,7 +580,9 @@ async function run() {
     await speakAnswer2();
     check($("hybridTA").value === "second answer and more", `added text: ${$("hybridTA").value}`);
     $("hybridTA").value = "";
-    check(networkLog.length === 3 && networkLog.every((url) => url === "/api/stt"), `requests: ${networkLog}`);
+    // Speech goes only to /api/stt. The AI conversation endpoint is the only other request.
+    const speech = networkLog.filter((url) => url === "/api/stt");
+    check(speech.length === 3 && networkLog.every((url) => ["/api/stt", "/api/conversation"].includes(url)), `requests: ${networkLog}`);
     check(!/craw|logos|second/.test(JSON.stringify([S, interview.result()])), "spoken words were kept");
   });
   async function speakAnswer2() {

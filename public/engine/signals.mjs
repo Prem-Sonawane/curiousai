@@ -118,6 +118,34 @@ export function isVague(text) {
   return meaningful === "" || VAGUE.includes(words) || VAGUE.includes(meaningful);
 }
 
+const UNSURE = ["not sure", "unsure", "dont know", "do not know", "no idea", "idk", "dunno", "not yet", "havent decided", "have not decided",
+  "cant say", "no clue", "not certain", "pata nahi", "nahi pata", "पता नहीं"];
+
+/** True if the student says they are not sure. That is an answer too, never a reason to insist. */
+export const isUnsure = (text) => hasAny(normalise(text), UNSURE);
+
+/**
+ * What a typed or spoken answer means, using the question's answer key (questions.mjs).
+ * Returns [{ part, option }], like chosenOptions(). An option counts when its words appear in a
+ * sentence that is not negative, unless it has `anyTone`. In a negative sentence an option with
+ * an `opposite` means the opposite: "I don't want to work alone" is about working with people.
+ */
+export function optionsFromText(question, text) {
+  const parts = clauses(text);
+  return question.parts.flatMap((part) => {
+    const found = [];
+    for (const option of part.options.filter((o) => o.words)) {
+      for (const { words, direction } of parts) {
+        if (!hasAny(words, option.words)) continue;
+        const meant = direction > 0 || option.anyTone ? option : option.opposite && part.options.find((o) => o.id === option.opposite);
+        if (meant && !found.includes(meant)) found.push(meant);
+        break;
+      }
+    }
+    return found.slice(0, part.max).map((option) => ({ part: part.key, option }));
+  });
+}
+
 /** True if the student says they do not want Science, in any answer. */
 export function rejectsScience(text) {
   return clauses(text).some(({ words, direction }) => direction === -1

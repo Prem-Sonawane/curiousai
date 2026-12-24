@@ -6,10 +6,11 @@ On `localhost` or `127.0.0.1` only, the onboarding form shows **Continue as test
 
 ### Run it
 
-    cd public
-    python3 -m http.server 8000 --bind 127.0.0.1
+    npm run dev
 
-Open http://localhost:8000, fill in every field with made-up values (10-digit phone), and click **Continue as test student**. The normal **Initialise Session** button (and Enter in the City field) still uses real OTP.
+Keep that terminal open: the app needs the server the whole time. It also serves `/api/conversation` and reads `.env.local` (see "Gemini" below). Do not use `python3 -m http.server`. It lets the browser keep old engine files after an update, and the chat then shows "The conversation could not load".
+
+Open http://localhost:8010, fill in every field with made-up values (10-digit phone), and click **Continue as test student**. The normal **Initialise Session** button (and Enter in the City field) still uses real OTP.
 
 ### What it does
 
@@ -26,17 +27,57 @@ This is a convenience switch, not a security control: it grants no Firebase iden
 
 ### Limits of local testing
 
-The discovery conversation and the reasoning activity work fully offline. No page code can reach Gemini: the old function, report and PDF have been removed. The whole journey, including the report and its PDF, runs on the device.
+The discovery conversation and the reasoning activity work fully offline. The page never calls Gemini itself: only the server endpoint does (see "Gemini" below). The whole journey, including the report and its PDF, runs on the device.
 
 The page still loads the Firebase SDK and other assets from the internet.
 
-### Gemini
+### Gemini (AI conversation)
 
-The old public route, `api/gemini.js`, has been deleted. It let anyone on the internet spend the project's Gemini credit. Nothing in the app calls Gemini now.
+**AI listens. AI understands. Rules score.** Gemini rewords the engine's questions and reads each answer into the engine's existing evidence lists. It never scores, ranks, picks a stream or suggests careers.
 
-A future live Gemini conversation must use a **new** server endpoint that checks the student's sign-in, limits how often it can be called, builds the prompt itself, and accepts only the fields in `public/engine/conversation.mjs`. Never bring back the deleted route, and never call Gemini or put a Gemini key in browser code. A test checks for both.
+**How it fits together**
 
-The `GEMINI_KEY`, `GEMINI_KEY_CAREERS` and `GEMINI_KEY_REPORT` settings in Vercel are no longer used. Removing them is a separate decision for the project owner.
+| Part | File | Job |
+|---|---|---|
+| Endpoint | `api/conversation.mjs` | The only route to Gemini. Thin wrapper |
+| Server logic | `lib/conversation-server.mjs` | Sign-in, rate and size limits, prompts, timeouts, checking replies, clean logs |
+| Shared rules | `public/engine/interpretation.mjs` | What a reading may contain, and the check every reading must pass |
+| Adapter | `public/engine/conversation.mjs` | `createServerAdapter({ send })`, `interpretAnswer()`, `phraseQuestion()` |
+| Interview | `public/engine/interview.mjs` | `answer({ text, interpretation })` checks the reading again and records it |
+
+**What Gemini cannot do**
+
+- **Change what evidence is worth.** A reading names evidence (positive or negative, clear or tentative, whose idea), but each question still decides how much it counts.
+- **Make anything up.** Every item must quote the student's own words, belong to that question, and use an existing ID. Anything else is dropped.
+- **Override a "no".** The rules read every answer too. A "no" found by either reading is kept, and a disagreement makes the evidence tentative.
+- **Turn silence into evidence.** Nothing a student didn't mention is recorded.
+- **Mistake a family's wish for the student's own.** That is recorded as the family's.
+- **Set Science aside on low confidence.** Only a clear personal "no" does that.
+- **Hide distress.** If either the word check or Gemini raises a concern, the interview pauses.
+
+**When Gemini fails** (no key, an error, a timeout or an unusable reply), the student sees the engine's own wording and the rules read the answer, so nothing is lost or invented.
+
+**Students' own words** are kept in memory in `interview.transcript()` for traceability. They are never in the profile, scores, report or PDF. Before an answer leaves the browser, the page removes the student's name; the server then removes phone numbers and email addresses.
+
+**Settings** (server only, never with a browser prefix). Copy `.env.example` to `.env.local`, which Git ignores:
+
+| Setting | Meaning |
+|---|---|
+| `GEMINI_API_KEY` | Required |
+| `GEMINI_MODEL` | Optional. Default `gemini-3.8-flash` |
+| `FIREBASE_PROJECT_ID` | Optional. Defaults to the project in `public/script.js` |
+| `CONVERSATION_LOCAL_NO_AUTH=1` | Local testing only. Lets the local test student use Gemini without signing in. It works only from this computer, to localhost, and never when `VERCEL_ENV` is `preview` or `production` |
+
+**Who can call it.** Signed-in students send their Firebase ID token, which the server checks with Google's public keys. The rate limit is 80 requests per student per 10 minutes, but it is kept in each server instance's memory. A shared store such as Vercel KV would make it firm.
+
+**Trying it locally**
+
+1. Put `GEMINI_API_KEY` and `CONVERSATION_LOCAL_NO_AUTH=1` in `.env.local`.
+2. Run `npm run dev` (or `npx vercel dev`).
+3. Open http://localhost:8010/?ai=on and continue as the test student. Without `?ai=on`, the test student uses the offline mock as before.
+4. Or run `node scripts/try-conversation.mjs` for a short synthetic conversation in the terminal.
+
+Never bring back the deleted `api/gemini.js`, which let anyone spend the project's credit. Never call Gemini or put a key in browser code. Tests check both. The old `GEMINI_KEY`, `GEMINI_KEY_CAREERS` and `GEMINI_KEY_REPORT` settings in Vercel are unused.
 
 ### Voice is not ready for students
 
@@ -50,7 +91,8 @@ Career cards contain no randomness. Ties, variety cards and display order are se
 
 ### The conversation code
 
-- `public/engine/interview.mjs` chooses questions, reads answers and decides when to stop. Questions, options and their signals are in `questions.mjs`, and typed-text matching is in `signals.mjs`.
+- `public/engine/interview.mjs` chooses questions, reads answers and decides when to stop. Questions are in `questions.mjs`, and typed-text matching is in `signals.mjs`.
+- The conversation is open-ended. Students answer only in their own words, typed or spoken, and the screen never shows answer options. Each question's `parts` are a hidden answer key: `optionsFromText()` in `signals.mjs` turns the student's words into the same structured evidence a tapped option used to give. `interview.answer({ selected })` still exists for tests only.
 - `public/engine/conversation.mjs` holds the adapter interface, the mock, the server placeholder and the checks on AI wording.
 - `public/script.js` only draws the interview. Live students currently see the engine's own wording, because the server adapter is a placeholder until an authenticated endpoint exists (F-02).
 

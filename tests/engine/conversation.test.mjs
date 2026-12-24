@@ -116,7 +116,9 @@ test("no personal information or typed text ever reaches the adapter", async () 
   requests.push(buildRequest({ id: "X", topic: "x", text: "x" }, interview.conversationContext()));
   assert.ok(requests.length > 11);
   for (const request of requests) {
-    assert.deepEqual(Object.keys(request).sort(), ["answerSummary", "canonicalQuestion", "facts", "questionId", "topic"]);
+    assert.deepEqual(Object.keys(request).sort(), ["answerSummary", "canonicalQuestion", "facts", "question", "questionId", "topic"]);
+    // The question reference holds engine IDs only.
+    assert.ok(Object.values(request.question).every((v) => /^[A-Za-z0-9_-]+$/.test(v)), JSON.stringify(request.question));
     assert.doesNotMatch(JSON.stringify(request), /Zubin|Qureshi|Nashik|98765|zubin|mail|Xy12|SESSION|father|lawyer|Hospital/i);
     assert.ok(request.answerSummary.length <= 240 && request.facts.length <= 2);
   }

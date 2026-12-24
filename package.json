@@ -2,7 +2,12 @@
   "name": "curious-minds",
   "private": true,
   "scripts": {
-    "test": "node --test tests/engine/*.test.mjs tests/frontend/*.test.mjs",
+    "dev": "node scripts/dev-server.mjs",
+    "test": "node --test tests/engine/*.test.mjs tests/api/*.test.mjs tests/frontend/*.test.mjs",
     "test:rules": "npm --prefix tests/firestore test"
+  },
+  "dependencies": {
+    "@google/genai": "^3.12.0",
+    "jose": "^6.3.1"
   }
 }

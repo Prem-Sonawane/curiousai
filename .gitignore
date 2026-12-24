@@ -1,2 +1,9 @@
 node_modules/
 *-debug.log
+
+# Local settings and secrets. Never commit these.
+.env
+.env.local
+.env.*.local
+.env*.local
+.vercel/

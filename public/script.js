@@ -702,19 +702,45 @@ async function startConversation() {
     showConversationRetry();
     return;
   }
+  document.querySelector("#chatFeed .load-error")?.remove();
   interview = interviewEngine.createInterview({ sessionId: randomId() });
-  // Local testing never calls an AI service. The live adapter is a placeholder until an
-  // authenticated endpoint exists, so students see the engine's own wording.
-  conversationAdapter = S.isTestStudent ? interviewEngine.createMockAdapter() : interviewEngine.createServerAdapter();
-  addAIMsg(`Hi ${S.name}! This is a relaxed chat, not a test. There are no right or wrong answers, and "Not sure yet" is always fine. Please do not share phone numbers or addresses here.`);
+  // Signed-in students use the server endpoint. The local test student uses the offline mock,
+  // unless the page was opened with ?ai=on on this computer (DEVELOPMENT.md).
+  const localAI = IS_LOCAL_DEV && new URLSearchParams(window.location.search).get("ai") === "on";
+  conversationAdapter = S.isTestStudent && !localAI ? interviewEngine.createMockAdapter() : interviewEngine.createServerAdapter({ send: sendToConversationServer });
+  addAIMsg(`Hi ${S.name}! This is a relaxed chat, not a test. There are no right or wrong answers. Answer in your own words, and it is always fine to say you are not sure. Please do not share phone numbers or addresses here.`);
   await askNextQuestion();
 }
 
+// One message, however often it fails. After a second failure it offers a reload, because a browser
+// remembers a broken module until the page is loaded again.
+// The only request to the AI conversation. The server holds the key and calls the AI; this page
+// never does. The student's name is removed first, and their sign-in proves who is asking.
+async function sendToConversationServer(body, { signal } = {}) {
+  const withoutName = (text) => (typeof text === "string" && S.name.trim().length > 1
+    ? text.split(S.name.trim()).join("[name]") : text);
+  const request = { ...body.request };
+  for (const key of ["answer", "studentAnswer"]) if (key in request) request[key] = withoutName(request[key]);
+  const headers = { "Content-Type": "application/json" };
+  const token = await fbAuth.currentUser?.getIdToken?.();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch("/api/conversation", { method: "POST", headers, body: JSON.stringify({ ...body, request }), signal });
+  if (!response.ok) throw new Error(`conversation server: ${response.status}`); // never shown to the student
+  return response.json();
+}
+
 function showConversationRetry() {
-  const retry = el("button", "chip chip-send", "Try again");
-  retry.addEventListener("click", () => { document.getElementById("chatOptions").replaceChildren(); startConversation(); });
-  document.getElementById("chatFeed").appendChild(chatErrorBubble("The conversation could not load. Please check your connection."));
-  document.getElementById("chatOptions").replaceChildren(retry);
+  const feed = document.getElementById("chatFeed");
+  const again = feed.querySelector(".load-error");
+  again?.remove();
+  const button = (text, className, run) => { const b = el("button", className, text); b.addEventListener("click", run); return b; };
+  const retry = button("Try again", "chip chip-send", () => { document.getElementById("chatOptions").replaceChildren(); startConversation(); });
+  const bubble = chatErrorBubble(again
+    ? "The conversation still could not load. Check your connection, then reload the page. You will need to enter your details again."
+    : "The conversation could not load. Please check your connection.");
+  bubble.classList.add("load-error");
+  feed.appendChild(bubble);
+  document.getElementById("chatOptions").replaceChildren(...(again ? [button("Reload the page", "chip", () => window.location.reload())] : []), retry);
 }
 
 async function askNextQuestion() {
@@ -729,97 +755,37 @@ async function askNextQuestion() {
   const text = [wording.acknowledgement, wording.questionText].filter(Boolean).join(" ");
   setLock(false);
   addAIMsg(text);
-  renderAnswerOptions(question);
+  readyForAnswer();
   const { number, about } = interview.progress();
   document.getElementById("convProgress").textContent = `Discovery conversation: ${number} of about ${about}`;
 }
 
-// Draws the engine's options. Single choices are sent at once. Others wait for "Send".
-function renderAnswerOptions(question) {
-  const box = document.getElementById("chatOptions");
-  const instant = question.parts.length === 1 && question.parts[0].max === 1;
-  const groups = question.parts.map((part) => {
-    const row = el("div", "chip-row", ...part.options.map((option) => {
-      const chip = el("button", "chip", option.label);
-      chip.type = "button";
-      chip.dataset.part = part.key;
-      chip.dataset.option = option.id;
-      chip.setAttribute("aria-pressed", "false");
-      chip.addEventListener("click", () => {
-        toggleChip(chip, part, option, row);
-        if (instant) submitInterviewAnswer({ selected: selectedChips() });
-      });
-      return chip;
-    }));
-    row.setAttribute("role", "group");
-    row.setAttribute("aria-label", part.label || question.text);
-    return el("div", "chip-group", ...(part.label ? [el("div", "chip-label", part.label)] : []), row);
-  });
-
-  const unsure = el("button", "chip chip-quiet", "Not sure yet");
-  unsure.addEventListener("click", () => submitInterviewAnswer({ selected: { unsure: true }, label: "Not sure yet" }));
-  const other = el("button", "chip chip-quiet", "Something else");
-  other.addEventListener("click", focusTextInput);
-  const actions = el("div", "chip-row chip-actions", unsure, other);
-  if (!instant) {
-    const send = el("button", "chip chip-send", "Send");
-    send.addEventListener("click", () => submitInterviewAnswer({ selected: selectedChips() }));
-    actions.append(send);
-  }
-  for (const button of actions.children) button.type = "button";
-  box.replaceChildren(...groups, actions);
-  box.scrollTop = 0;
+// The conversation is open-ended: students answer in their own words, typed or spoken. The
+// engine's answer key is never drawn, so no answer is suggested or made easier to pick.
+function readyForAnswer() {
+  document.getElementById("chatOptions").replaceChildren();
   scrollFeed();
 }
 
-function toggleChip(chip, part, option, row) {
-  const pressed = (c) => c.getAttribute("aria-pressed") === "true";
-  const press = (c, on) => c.setAttribute("aria-pressed", String(on));
-  if (pressed(chip)) { press(chip, false); return; }
-  const others = [...row.children].filter((c) => c !== chip && pressed(c));
-  const exclusive = (c) => part.options.find((o) => o.id === c.dataset.option).exclusive;
-  if (option.exclusive || part.max === 1) others.forEach((c) => press(c, false));
-  else {
-    others.filter(exclusive).forEach((c) => press(c, false));
-    if (others.filter((c) => !exclusive(c)).length >= part.max) return; // already at the limit
-  }
-  press(chip, true);
-}
-
-function selectedChips() {
-  const selected = {};
-  document.querySelectorAll('#chatOptions .chip[aria-pressed="true"]').forEach((chip) => {
-    (selected[chip.dataset.part] ??= []).push(chip.dataset.option);
-  });
-  return selected;
-}
-
-function focusTextInput() {
-  if (S.convMode !== "chat" && S.hybridInput !== "keyboard") document.getElementById("switchToKeyboard").click();
-  document.getElementById(S.convMode === "chat" ? "chatTA" : "hybridTA").focus();
-}
-
-// What the student sees as their own message.
-function answerText(question, selected, text) {
-  const parts = question.parts.map((part) => {
-    const labels = part.options.filter((o) => selected[part.key]?.includes(o.id)).map((o) => o.label);
-    if (!labels.length) return "";
-    const heading = question.parts.length > 1 && part.label ? part.label.replace(/ \(.*\)/, "") + ": " : "";
-    return heading + labels.join(", ");
-  });
-  return [...parts, text].filter(Boolean).join("\n");
-}
-
-// The only way an answer enters the interview: from chips, or text the student chose to send.
-async function submitInterviewAnswer({ selected = {}, text = "", label = "" }) {
+// The only way an answer enters the interview: text the student chose to send, typed or spoken.
+async function submitInterviewAnswer({ text = "" }) {
   const question = interview?.current();
-  if (!question || interviewBusy || S.convDone) return;
-  const shown = label || answerText(question, selected, text);
-  const result = interview.answer({ selected, text });
-  if (result.type === "empty") return;
+  if (!question || interviewBusy || S.convDone || !text.trim()) return;
+  addUserMsg(text);
 
-  addUserMsg(shown);
-  if (result.type === "support") { // fixed message; the answer is not kept or sent anywhere
+  // An AI reading, if one is available. Without one, or if it fails, the rules read the answer,
+  // so a failure never invents or loses an answer. An answer that may show distress is never sent.
+  let interpretation;
+  if (conversationAdapter?.interpret && !interviewEngine.needsSupport(text)) {
+    interviewBusy = true;
+    setLock(true); setTyping(true);
+    ({ interpretation } = await interviewEngine.interpretAnswer(conversationAdapter, question, text));
+    setTyping(false);
+    interviewBusy = false;
+  }
+  const result = interview.answer({ text, interpretation });
+  if (result.type === "support") { // fixed message; the answer is not kept
+    setLock(false);
     addAIMsg(interviewEngine.SUPPORT_MESSAGE);
     return;
   }
@@ -964,8 +930,9 @@ function sendMessage() {
   const text=ta.value.trim();
   if (interviewBusy) return;
   document.getElementById("voiceHint").classList.add("hidden");
+  if (!text) return;
   ta.value=""; ta.style.height="auto";
-  submitInterviewAnswer({ selected: selectedChips(), text });
+  submitInterviewAnswer({ text });
 }
 
 function finishConversation() {
@@ -1792,10 +1759,10 @@ document.addEventListener("DOMContentLoaded",()=>{
     const hta = document.getElementById('hybridTA');
     if (!hta) return;
     const text = hta.value.trim();
-    if (interviewBusy || S.convDone) return;
+    if (interviewBusy || S.convDone || !text) return;
     hta.value = ''; hta.style.height = 'auto';
     if (reviewingVoice) switchHybridToMic(); // ready to speak the next answer
-    submitInterviewAnswer({ selected: selectedChips(), text });
+    submitInterviewAnswer({ text });
   }
 
   document.getElementById('hybridSendBtn').addEventListener('click', sendHybridMessage);

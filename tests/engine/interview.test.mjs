@@ -118,8 +118,11 @@ test("the science question needs evidence from a subject AND a separate interest
 // --- Vague, contradictory and family answers ---
 
 test("a vague answer gets one clarification, only where it helps", () => {
-  const r = run({ Q02: type("yes"), Q03: type("I don't know") });
+  const r = run({ Q02: type("yes"), Q03: type("hmm") });
   assert.deepEqual(r.ids.filter((id) => id.startsWith("FU-CLARIFY")), ["FU-CLARIFY-Q02", "FU-CLARIFY-Q03", "FU-CLARIFY-Q05"]);
+  // Saying "I don't know" is an answer. It is accepted, not asked again.
+  const honest = run({ Q02: type("I'm not sure"), Q03: type("I don't know") });
+  assert.ok(!honest.ids.some((id) => ["FU-CLARIFY-Q02", "FU-CLARIFY-Q03"].includes(id)));
   // Asking again is pointless when the answer would not change anything.
   assert.ok(!run({ ...STUDENTS.design.script, Q05: type("idk") }).ids.some((id) => id.startsWith("FU-CLARIFY")));
   assert.ok(!run({ ...STUDENTS.design.script, Q07: type("ok") }).ids.some((id) => id.startsWith("FU-CLARIFY")));

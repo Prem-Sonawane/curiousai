@@ -198,7 +198,7 @@ test("the follow-up fits the person, always offers other reasons, and can be ski
   while (interview.current().id !== "Q12") interview.answer(UNSURE);
   interview.answer(type("Shah Rukh Khan"));
   const q = interview.current();
-  assert.equal(q.text, "What inspires you most about Shah Rukh Khan?");
+  assert.equal(q.text, "What inspires you most about Shah Rukh Khan, and would you like to do similar work one day?");
   assert.ok(q.parts[0].options.length >= 6 && ["performance", "business_sense", "creativity"].every((id) => q.parts[0].options.some((o) => o.id === id)));
   assert.equal(interview.answer(UNSURE).type, "accepted");
   assert.equal(interview.current().id, "Q07");
