@@ -1,6 +1,8 @@
 // Writes the report as an A4 PDF of exactly two pages on the student's own device: text plus vector charts,
 // with no outside library and no upload. The same report gives the same bytes, because the
 // file holds no date, author or ID.
+// The student's download can also carry two full-page poster images (covers): one before and
+// one after the report. The two report pages are written exactly as without them.
 
 import { alsoLine, cardText } from "./report.mjs";
 
@@ -393,13 +395,68 @@ export function layoutReport(report) {
   return { scale: Math.min(...scales), scales, pages };
 }
 
-/** Returns the PDF file as bytes. */
-export function createReportPdf(report) {
+/**
+ * A PNG's pixels, ready to place in a PDF without decoding or re-compressing them: PDF reads
+ * PNG's own compressed data (Flate with the PNG predictor), so the image is exactly the file.
+ * Only 8-bit RGB or greyscale, non-interlaced PNGs without transparency are accepted.
+ */
+export function readPng(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? []);
+  const bad = (why) => { throw Object.assign(new Error(`Cover image: ${why}`), { code: "BAD_COVER" }); };
+  const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (b.length < 33 || SIGNATURE.some((v, i) => b[i] !== v)) bad("not a PNG file");
+  const u32 = (at) => ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0;
+  const type = (at) => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3]);
+  let width = 0, height = 0, colors = 0;
+  const data = [];
+  for (let at = 8; at + 8 <= b.length;) {
+    const length = u32(at), kind = type(at + 4), start = at + 8;
+    if (start + length + 4 > b.length) bad("the file is cut short");
+    if (kind === "IHDR") {
+      width = u32(start); height = u32(start + 4);
+      const [depth, colorType, , , interlace] = b.subarray(start + 8, start + 13);
+      if (depth !== 8 || interlace !== 0 || ![0, 2].includes(colorType)) bad("only 8-bit RGB or greyscale, non-interlaced PNGs are supported");
+      colors = colorType === 2 ? 3 : 1;
+    } else if (kind === "tRNS" || kind === "PLTE") {
+      bad("transparency and palettes are not supported");
+    } else if (kind === "IDAT") {
+      data.push(b.subarray(start, start + length));
+    } else if (kind === "IEND") break;
+    at = start + length + 4;
+  }
+  if (!width || !height || !data.length) bad("no image data");
+  const joined = new Uint8Array(data.reduce((sum, d) => sum + d.length, 0));
+  data.reduce((at, d) => { joined.set(d, at); return at + d.length; }, 0);
+  return { width, height, colors, data: joined };
+}
+
+// Where a cover goes on the page: as large as possible with its whole picture visible and
+// its proportions kept, centred. A4 posters (1:√2) fill the page to within a fraction of a point.
+export function coverPlacement({ width, height }) {
+  const scale = Math.min(PAGE.width / width, PAGE.height / height);
+  const w = width * scale, h = height * scale;
+  return { x: (PAGE.width - w) / 2, y: (PAGE.height - h) / 2, w, h };
+}
+
+const binary = (bytes) => { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return s; };
+
+/**
+ * Returns the PDF file as bytes: the two report pages. With covers ({ front, back }: PNG files
+ * as bytes), the file has four pages: front cover, the two report pages unchanged, back cover.
+ * The report pages keep their own "Page 1 of 2" and "Page 2 of 2" footers.
+ */
+export function createReportPdf(report, { covers } = {}) {
   const { pages } = layoutReport(report);
+  const images = covers ? [readPng(covers.front), readPng(covers.back)] : [];
   const footer = { font: "F1", size: 8.5, color: SOFT };
+  // Objects 1 to 5, then two per report page, exactly as without covers. Each cover adds three
+  // objects after those: its page, its drawing and its image.
+  const reportKids = pages.map((_, i) => `${6 + i * 2} 0 R`);
+  const coverKid = (k) => `${6 + pages.length * 2 + k * 3} 0 R`;
+  const kids = images.length ? [coverKid(0), ...reportKids, coverKid(1)] : reportKids;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R /Lang (en-IN) /ViewerPreferences << /DisplayDocTitle true >> >>",
-    `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${6 + i * 2} 0 R`).join(" ")}] >>`,
+    `<< /Type /Pages /Count ${kids.length} /Kids [${kids.join(" ")}] >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
     `<< /Title (${escape(report.title)}) >>`,
@@ -411,7 +468,19 @@ export function createReportPdf(report) {
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     );
   });
-  let file = "%PDF-1.4\n";
+  images.forEach((image, k) => {
+    const first = 6 + pages.length * 2 + k * 3;
+    const { x, y, w, h } = coverPlacement(image);
+    const draw = `q ${n(w)} 0 0 ${n(h)} ${n(x)} ${n(y)} cm /Cover Do Q`;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE.width} ${PAGE.height}] /Resources << /XObject << /Cover ${first + 2} 0 R >> >> /Contents ${first + 1} 0 R >>`,
+      `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`,
+      `<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /ColorSpace /${image.colors === 3 ? "DeviceRGB" : "DeviceGray"} /BitsPerComponent 8 /Filter /FlateDecode `
+        + `/DecodeParms << /Predictor 15 /Colors ${image.colors} /BitsPerComponent 8 /Columns ${image.width} >> /Length ${image.data.length} >>\nstream\n${binary(image.data)}\nendstream`,
+    );
+  });
+  // A file holding images starts with a comment of non-ASCII bytes, as PDF readers expect.
+  let file = images.length ? "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n" : "%PDF-1.4\n";
   const offsets = objects.map((body, i) => {
     const at = file.length;
     file += `${i + 1} 0 obj\n${body}\nendobj\n`;
@@ -420,5 +489,5 @@ export function createReportPdf(report) {
   const xref = file.length;
   file += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
   file += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 5 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Uint8Array.from(file, (c) => c.charCodeAt(0)); // everything above is plain ASCII
+  return Uint8Array.from(file, (c) => c.charCodeAt(0)); // one byte per character: ASCII, plus the images' bytes
 }

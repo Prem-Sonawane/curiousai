@@ -496,22 +496,53 @@ async function run() {
     URL.createObjectURL = (blob) => { files.push({ blob }); return realCreate(blob); };
     HTMLAnchorElement.prototype.click = function () { Object.assign(files.at(-1), { name: this.download, href: this.href }); };
     const elementsBefore = document.querySelectorAll("*").length;
+    check(networkLog.filter((u) => u.includes("curious-minds-") && u.endsWith("-cover.png")).length === 2, `posters fetched when the report was shown: ${networkLog}`);
+    check(!$("sec-report").querySelector("img") && !$("sec-report").textContent.includes("SUCCESS FINDS"), "a poster shows in the on-screen report");
     $("btnReportPdf").click(); $("btnReportPdf").click();
+    await until(() => files.length === 2 && files.every((f) => f.name), "two downloads");
     HTMLAnchorElement.prototype.click = realClick;
     URL.createObjectURL = realCreate;
     const pdfs = await Promise.all(files.map(async (f) => new Uint8Array(await f.blob.arrayBuffer())));
     check(files.length === 2 && files[0].name === "curious-minds-career-report.pdf" && files[0].href.startsWith("blob:") && files[0].blob.type === "application/pdf", "PDF file");
     check(pdfs[0].join() === pdfs[1].join(), "two downloads differ");
-    const sheets = new TextDecoder("latin1").decode(pdfs[0]).match(/\/Type \/Page\b/g).length;
-    check(sheets === 2, `the download has ${sheets} pages`);
+    const pdfFile = new TextDecoder("latin1").decode(pdfs[0]);
+    const sheets = pdfFile.match(/\/Type \/Page\b/g).length;
+    check(sheets === 4 && /\/Count 4\b/.test(pdfFile) && pdfFile.match(/\/Subtype \/Image/g)?.length === 2, `the download has ${sheets} pages`);
+    // The report pages are those of the two-page PDF, between the posters.
+    const reportOnly = new TextDecoder("latin1").decode(interviewEngine.createReportPdf(careerReport));
+    const drawings = (f) => [...f.matchAll(/stream\n([\s\S]*?)\nendstream/g)].map((m) => m[1]).filter((d) => d.includes(" Tj ET"));
+    check(drawings(pdfFile).join() === drawings(reportOnly).join() && drawings(reportOnly).length === 2, "the report pages changed");
+    const kids = pdfFile.match(/\/Kids \[([^\]]*)\]/)[1].match(/\d+(?= 0 R)/g);
+    const pageObject = (n) => pdfFile.match(new RegExp(`(?:^|\n)${n} 0 obj\n([^\n]*)`))[1];
+    check(kids.map((n) => pageObject(n).includes("/Cover ")).join() === "true,false,false,true", `page order: ${kids.map(pageObject)}`);
     const squash = (list) => list.join(" ").replace(/\s+/g, " ").trim();
     check(squash(pdfStrings(pdfs[0]).filter((t) => t !== "•" && !/^Page \d+ of \d+$/.test(t))).replace(/ · /g, " ") === squash(shownText()).replace(/ · /g, " "), "the PDF does not match the page");
     check(document.querySelectorAll("*").length === elementsBefore && $("reportStatus").textContent === "Your PDF has been downloaded successfully. A copy of your report is also securely stored in CuriousAI and accessible to authorised administrators.", "PDF leftovers or message");
     const makePdf = interviewEngine.createReportPdf;
     interviewEngine.createReportPdf = () => { throw new Error("broken"); };
+    $("reportStatus").textContent = "";
     $("btnReportPdf").click();
+    await until(() => $("reportStatus").textContent, "failure message");
     check($("reportStatus").textContent.includes("could not be made") && reportShown(), "PDF failure message");
     interviewEngine.createReportPdf = makePdf;
+    // Posters that cannot be fetched (offline, blocked) or read: a clear message, and no PDF at all,
+    // never one without its covers.
+    for (const broken of [{ ok: false, status: 404 }, { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }]) {
+      const realFetch = globalThis.fetch, saved = [];
+      reportCovers = null;
+      globalThis.fetch = async (url, ...rest) => (String(url).endsWith("-cover.png") ? broken : realFetch(url, ...rest));
+      URL.createObjectURL = (blob) => { saved.push(blob); return realCreate(blob); };
+      HTMLAnchorElement.prototype.click = function () {};
+      try {
+        $("reportStatus").textContent = "";
+        $("btnReportPdf").click();
+        await until(() => $("reportStatus").textContent, "message without posters");
+        check(saved.length === 0 && $("reportStatus").textContent.startsWith("The PDF could not be made because part of it could not be loaded") && reportShown(), `without posters (${broken.status}): ${saved.length} files, "${$("reportStatus").textContent}"`);
+      } finally {
+        globalThis.fetch = realFetch; URL.createObjectURL = realCreate; HTMLAnchorElement.prototype.click = realClick;
+        reportCovers = null;
+      }
+    }
 
     // ---- Changing choices, and recovery from missing data ----
     $("exploreDone").querySelector("button").click();
@@ -544,7 +575,9 @@ async function run() {
     check($("careerDialog").textContent.includes("Set aside for now"), "a set-aside career does not say so");
     closeCareer();
     S.ruledOut = before;
-    check(networkLog.length === 0, `network used in local test mode: ${networkLog}`);
+    // The only requests allowed are the PDF's two poster images, static files from the site itself.
+    const posters = new Set(["assets/curious-minds-front-cover.png", "assets/curious-minds-back-cover.png"]);
+    check(networkLog.every((u) => posters.has(u)), `network used in local test mode: ${networkLog}`);
     check(typeof globalThis.gemini === "undefined", "the Gemini function still exists");
     check(VOICE._mediaRecorder === null && !VOICE._ttsPlaying && VOICE._ttsQueue.length === 0, "voice started by itself");
     S.isTestStudent = false; S.convDone = false;
@@ -1218,14 +1251,38 @@ async function run() {
       backButton().click();
       check(shown().join() === "folder" && _adminView.folder === "2027" && !$("admViewerBody").children.length, "back to the folder");
     }
-    // The View Report button opens the same report. Then the PDF is made from it.
+    // The View Report button opens the same report. Then the PDF is made from it: the same four
+    // pages the student downloads, for this report.
     document.querySelector(`#admFolderBody tr[data-record="${ASHA_ID}"] .adm-view-btn`).click();
     await until(() => !$("admViewerPdf").disabled, "PDF ready");
-    const realClick = HTMLAnchorElement.prototype.click;
-    let downloaded = null;
+    const realClick = HTMLAnchorElement.prototype.click, realCreate = URL.createObjectURL;
+    let downloaded = null, blob = null;
+    URL.createObjectURL = (b) => { blob = b; return realCreate(b); };
     HTMLAnchorElement.prototype.click = function () { downloaded = { name: this.download, href: this.href }; };
-    try { $("admViewerPdf").click(); } finally { HTMLAnchorElement.prototype.click = realClick; }
+    try {
+      $("admViewerStatus").textContent = "";
+      $("admViewerPdf").click();
+      await until(() => downloaded && $("admViewerStatus").textContent, "admin download");
+    } finally { HTMLAnchorElement.prototype.click = realClick; URL.createObjectURL = realCreate; }
     check(downloaded?.name === interviewEngine.PDF_FILENAME && downloaded.href.startsWith("blob:") && $("admViewerStatus").textContent === "PDF ready.", `PDF: ${JSON.stringify(downloaded)}`);
+    const adminPdf = new Uint8Array(await blob.arrayBuffer());
+    const studentPdf = interviewEngine.createReportPdf(withDirection("Science (PCM)", "PCM"), { covers: await loadReportCovers() });
+    const adminFile = new TextDecoder("latin1").decode(adminPdf);
+    check(adminFile.match(/\/Type \/Page\b/g).length === 4 && adminFile.match(/\/Subtype \/Image/g).length === 2, "the admin PDF has four pages with both covers");
+    check(adminPdf.join() === studentPdf.join(), "the admin PDF differs from the student's PDF of the same report");
+    // Posters that cannot be loaded: a clear message, and no file.
+    {
+      const realFetch = globalThis.fetch;
+      reportCovers = null; downloaded = null;
+      globalThis.fetch = async (url, ...rest) => (String(url).endsWith("-cover.png") ? { ok: false, status: 404 } : realFetch(url, ...rest));
+      HTMLAnchorElement.prototype.click = function () { downloaded = true; };
+      try {
+        $("admViewerStatus").textContent = "";
+        $("admViewerPdf").click();
+        await until(() => $("admViewerStatus").textContent, "admin message without posters");
+        check(!downloaded && $("admViewerStatus").textContent.includes("its cover pages could not be loaded"), `admin without posters: ${$("admViewerStatus").textContent}`);
+      } finally { globalThis.fetch = realFetch; HTMLAnchorElement.prototype.click = realClick; reportCovers = null; }
+    }
     backButton().click();
   });
 

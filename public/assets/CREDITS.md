@@ -21,3 +21,12 @@ The cropped versions of the two CC BY-SA photographs are shared under the same l
 ## Illustrations (public/assets/cards/)
 
 All 113 illustrations are original, drawn from simple lines by `scripts/build-card-art.mjs`. No stock images or AI-generated pictures are used. To change one, edit that script and run `node scripts/build-card-art.mjs`.
+
+## PDF posters (public/assets/)
+
+| File | Use | Source |
+|---|---|---|
+| curious-minds-front-cover.png | First page of the downloaded report PDF ("Success Finds Curious Minds") | Supplied by Curious Minds, 2026-12-27. Used exactly as supplied (1055 × 1491 pixels, PNG) |
+| curious-minds-back-cover.png | Last page of the downloaded report PDF (student results and one-to-one appointment) | Supplied by Curious Minds, 2026-12-27. Used exactly as supplied (1055 × 1491 pixels, PNG) |
+
+Both posters show students' photographs, names and results. Curious Minds should confirm it has each student's (and, for under-18s, a parent's) permission to use them in material given to other students.

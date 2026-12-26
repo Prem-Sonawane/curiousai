@@ -1899,6 +1899,7 @@ async function showReport() {
   actions.classList.remove("hidden");
   markDone("report");
   saveReport(careerReport);
+  loadReportCovers().catch(() => {}); // ready before the student taps Download
 }
 
 /* ═══ SAVING THE REPORT FOR ADMINS ═════════════════════════
@@ -2114,22 +2115,60 @@ function directionChart(chart) {
   }))];
 }
 
-function downloadReport() {
+// The downloaded PDF's first and last pages: two Curious Minds posters, used exactly as supplied.
+// Fetched once from this site (when a report is shown), so a download usually needs no network.
+// The on-screen report never shows them. The PDF engine itself stays synchronous and offline:
+// the posters' bytes are handed to it.
+const REPORT_COVERS = ["assets/curious-minds-front-cover.png", "assets/curious-minds-back-cover.png"];
+let reportCovers = null;
+function loadReportCovers() {
+  if (!reportCovers) {
+    reportCovers = Promise.all(REPORT_COVERS.map(async (path) => {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error(`cover ${response.status}`);
+      return new Uint8Array(await response.arrayBuffer());
+    })).then(([front, back]) => ({ front, back }));
+    reportCovers.catch(() => { reportCovers = null; }); // try again next time
+  }
+  return reportCovers;
+}
+
+// The PDF both download buttons give: front poster, the two report pages, back poster. It is
+// never made without the posters: if one cannot be loaded or read, this throws (code
+// COVERS_UNAVAILABLE or BAD_COVER) and the caller says so.
+async function brandedReportPdf(report) {
+  let covers;
+  try {
+    covers = await loadReportCovers();
+  } catch (err) {
+    throw Object.assign(new Error(`Report covers could not be loaded: ${err?.message ?? "unknown"}`), { code: "COVERS_UNAVAILABLE" });
+  }
+  return interviewEngine.createReportPdf(report, { covers });
+}
+const coverProblem = (err) => err?.code === "COVERS_UNAVAILABLE" || err?.code === "BAD_COVER";
+
+// Hands the PDF to the browser as a download, always under the same file name.
+function saveReportFile(bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+  const link = el("a", "");
+  link.href = url;
+  link.download = interviewEngine.PDF_FILENAME;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function downloadReport() {
   const status = document.getElementById("reportStatus");
   try {
-    const bytes = interviewEngine.createReportPdf(careerReport);
-    const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-    const link = el("a", "");
-    link.href = url;
-    link.download = interviewEngine.PDF_FILENAME;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    saveReportFile(await brandedReportPdf(careerReport));
     status.textContent = "Your PDF has been downloaded successfully. A copy of your report is also securely stored in CuriousAI and accessible to authorised administrators.";
   } catch (err) {
-    console.error("PDF failed:", err);
-    status.textContent = "The PDF could not be made. Your report is still on this page, so please try again.";
+    console.error("PDF failed:", err?.code ?? err);
+    status.textContent = coverProblem(err)
+      ? "The PDF could not be made because part of it could not be loaded. Please check your internet connection and try again. Your report is still on this page."
+      : "The PDF could not be made. Your report is still on this page, so please try again.";
   }
 }
 
@@ -3228,6 +3267,7 @@ async function openRegistrationReport(registrationId) {
     const report = JSON.parse(String(data.report ?? ""));
     body.replaceChildren(...reportNodes(report));
     _viewerReport = report;
+    loadReportCovers().catch(() => {}); // ready before the admin taps Download
   } catch (err) {
     body.replaceChildren();
     return problem("This report was saved in a form this page cannot show.");
@@ -3250,24 +3290,21 @@ function clearReportViewer() {
   _viewerReport = null;
 }
 
-// The same PDF the student can download, made on this computer from the saved report.
-function downloadViewerReport() {
+// The same four-page PDF the student downloads, made on this computer from the saved report.
+async function downloadViewerReport() {
   const status = document.getElementById("admViewerStatus");
-  if (!_viewerReport) return;
+  const report = _viewerReport;
+  if (!report) return;
   try {
-    const bytes = interviewEngine.createReportPdf(_viewerReport);
-    const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-    const link = el("a", "");
-    link.href = url;
-    link.download = interviewEngine.PDF_FILENAME;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    const bytes = await brandedReportPdf(report);
+    if (_viewerReport !== report) return; // another report was opened meanwhile
+    saveReportFile(bytes);
     status.textContent = "PDF ready.";
   } catch (err) {
-    console.error("Admin PDF failed:", err?.message ?? "unknown");
-    status.textContent = "The PDF could not be made from this report.";
+    console.error("Admin PDF failed:", err?.code ?? err?.message ?? "unknown");
+    status.textContent = coverProblem(err)
+      ? "The PDF could not be made: its cover pages could not be loaded. Check your connection and try again."
+      : "The PDF could not be made from this report.";
   }
 }
 

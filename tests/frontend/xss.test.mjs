@@ -43,6 +43,9 @@ test("page behaviour in Chrome: hostile values stay text, admin access is guarde
     files[`/engine/${name}`] = ["text/javascript", file(`../../public/engine/${name}`)];
   }
   files["/visuals/manifest.mjs"] = ["text/javascript", file("../../public/visuals/manifest.mjs")];
+  for (const name of ["curious-minds-front-cover.png", "curious-minds-back-cover.png"]) {
+    files[`/assets/${name}`] = ["image/png", readFileSync(new URL(`../../public/assets/${name}`, import.meta.url))];
+  }
   // Pictures. A few are left out on purpose, so the page is also checked with pictures that fail to load.
   for (const name of readdirSync(new URL("../../public/assets/cards/", import.meta.url)).filter((n) => !n.startsWith("field-ai"))) {
     files[`/assets/cards/${name}`] = ["image/svg+xml", file(`../../public/assets/cards/${name}`)];
