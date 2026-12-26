@@ -2,7 +2,7 @@
 
 For whoever manages the Firebase project and deploys the app.
 
-> **Do not deploy `firestore.rules` until this branch has been reviewed.** Reports are saved by the server endpoint `/api/report` into `studentReports` ([section 9](#9-student-reports-saved-by-the-server)). Saving is **switched off in the page** until the report page's wording is updated, so until then admins see each registration with "Not completed".
+> **Do not deploy `firestore.rules` until this branch has been reviewed.** Reports are saved by the server endpoint `/api/report` into `studentReports` ([section 9](#9-student-reports-saved-by-the-server)). Saving is **on**. It needs `FIREBASE_SERVICE_ACCOUNT` in Vercel and these rules published; until both are in place, no report is stored, and the admin dashboard says so in a red banner.
 
 Nothing in this repository deploys rules automatically. `firebase.json` is for local tests and is not linked to any Firebase project.
 
@@ -30,7 +30,7 @@ A person is an admin if, and only if, a document exists at `admins/{their UID}`.
 | Rejected student tries again | Could resubmit | The rejection applies to that registration. A new OTP makes a new registration, which needs a new decision (see section 8) |
 | Two students sharing one phone number | The second replaced the first | Each student gets their own registration, decision and report |
 | Non-admin logs in on the admin form | Dashboard opened | Blocked and signed out |
-| Report saving | Browser wrote it, and any signed-in user could read all reports | Saved by the server for that registration, readable only by admins, under **Generated Reports → 2027 Admissions** on the dashboard (section 9). Switched off in the page until the wording is updated. Admins can still open older stored reports |
+| Report saving | Browser wrote it, and any signed-in user could read all reports | Saved by the server for that registration, readable only by admins, under **Generated Reports → 2027 Admissions** on the dashboard (section 9). Needs `FIREBASE_SERVICE_ACCOUNT` in Vercel. Admins can still open older stored reports |
 
 The app now also limits name (100 characters), city (150) and email (254), and accepts only whole-number ages from 10 to 20.
 
@@ -164,14 +164,18 @@ The tests use a local emulator and a made-up project ID that cannot reach live F
 - Records in `completedSessions` from the previous app version are untouched, in "2026 Admissions".
 - A later admissions cycle (2028) needs a rule for telling it apart from 2027. The simplest is for `/api/report` to store an `admissionYear` field. The dashboard already reads that field if present, and flags any year other than 2027 for review.
 
-### Before switching saving on
+### If reports do not appear in the admin dashboard
 
-The page has saving **switched off** (`REPORT_SAVING.enabled = false` in `public/script.js`), because the approved report page tells students:
+Saving is on (`REPORT_SAVING.enabled = true`), and the report page tells students their report is stored. A student never sees a failed save, so check here:
 
-- "Made on this device from your answers. It is not saved anywhere, so download the PDF if you want to keep it." (the report section's description, `public/index.html`)
-- "Your PDF is ready. It was made on this device and has not been sent anywhere." (after the PDF download, `public/script.js`)
-
-Once reports are saved, the first is false and the second is misleading. Both are in the approved student session, so they are left unchanged until the wording is agreed. Then, in one change: update both sentences, set `enabled: true`, and run the tests. Consider too whether students and parents should agree to their report being stored.
+1. **The red banner at the top of the admin dashboard.** On every open and Refresh, the dashboard asks `/api/report` (admins only) whether it can store reports, and shows what is wrong:
+   - "FIREBASE_SERVICE_ACCOUNT is not set in Vercel", or "is not a valid service account key": do steps 2 to 4 below, then redeploy. A Vercel variable takes effect only after a new deployment.
+   - "Google refused the service account key": create a new key and replace the variable.
+   - "the service account is not allowed to write to Firestore": give it the **Cloud Datastore User** role in this project.
+   - "Saved reports (2027 Admissions) could not be loaded: access was refused": publish the current `firestore.rules`.
+2. **Vercel → Logs**, function `/api/report`: every save logs one line, for example `{"endpoint":"report","status":503,"code":"no_service_account","reason":"missing"}`. A code of `created` or `updated` means the report was stored. No report contents or student details are logged.
+3. **The student's browser console** shows `Report not saved:` with the HTTP status and a short code.
+4. A report that failed to save is not stored anywhere. If the student's page is still open, going back to the careers and continuing to the report again saves it. Otherwise the session has to be taken again, which makes a new registration. Once the setting is fixed, new reports appear in **Generated Reports → 2027 Admissions** within seconds.
 
 ### Deployment steps (do not skip the rehearsal)
 

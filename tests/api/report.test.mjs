@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
 import { createAuthorizer } from "../../lib/auth.mjs";
 import { LIMITS, createReportHandler, readReport, reportSummary } from "../../lib/report-server.mjs";
-import { serviceAccountFrom, serviceFirestore, serviceTokenSource, toFirestore } from "../../lib/service-firestore.mjs";
+import { serviceAccountFrom, serviceAccountProblem, serviceFirestore, serviceTokenSource, storageReason, toFirestore } from "../../lib/service-firestore.mjs";
 import { buildReport } from "../../public/engine/report.mjs";
 import { createInterview } from "../../public/engine/interview.mjs";
 import { addAptitude, createActivity } from "../../public/engine/aptitude.mjs";
@@ -147,7 +147,7 @@ test("only well-formed reports of a sensible size are accepted", async () => {
     const r = await call(handler, { report });
     assert.equal(r.status, 400, why);
   }
-  assert.equal((await call(handler, { report: REPORT }, { method: "GET" })).status, 405);
+  assert.equal((await call(handler, { report: REPORT }, { method: "PUT" })).status, 405);
   assert.equal((await call(handler, { report: REPORT }, { type: "text/plain" })).status, 415);
   assert.equal((await call(handler, { report: REPORT }, { headers: { "content-length": String(LIMITS.bodyBytes + 1) } })).status, 413);
   assert.equal(saved.size, 0);
@@ -174,7 +174,7 @@ test("the service account key is read from the environment, and a bad one is ign
   assert.equal(serviceAccountFrom({}), null);
   assert.equal(serviceAccountFrom({ FIREBASE_SERVICE_ACCOUNT: "not json" }), null);
   assert.equal(serviceAccountFrom({ FIREBASE_SERVICE_ACCOUNT: JSON.stringify({ client_email: "x" }) }), null);
-  assert.deepEqual(serviceAccountFrom({ FIREBASE_SERVICE_ACCOUNT: JSON.stringify({ client_email: "a@b", private_key: "k", other: 1 }) }), { clientEmail: "a@b", privateKey: "k" });
+  assert.deepEqual(serviceAccountFrom({ FIREBASE_SERVICE_ACCOUNT: JSON.stringify({ client_email: "a@b", private_key: "k", other: 1 }) }), { clientEmail: "a@b", privateKey: "k", projectId: null });
 });
 
 test("the service account signs a short-lived request for a Firestore token, which is reused until near expiry", async () => {
@@ -219,4 +219,81 @@ test("Firestore writes: one document per path, created once and then updated in 
   assert.ok(calls.every((c) => c.auth === "Bearer svc-token"));
   await assert.rejects(db.get("admins/x"));
   await assert.rejects(db.createOrUpdate("sessionRequests/../admins/x", {}));
+});
+
+// ---- Telling an admin whether reports can be stored ----
+
+const adminAuthorize = (extra = {}) => ({
+  student: async () => ({ ok: true, uid: "u1", registrationId: ASHA, key: "uid:u1" }),
+  admin: async (req) => (req.headers.authorization === "Bearer admin" ? { ok: true, uid: "a1", key: "admin:a1" } : { ok: false, status: 403, error: "admin_only", code: "not_admin" }),
+  ...extra,
+});
+const check = (handler, token = "admin") => call(handler, {}, { method: "GET", token, registration: null });
+
+test("an admin can ask whether reports can be stored; nobody else can", async () => {
+  const logs = [];
+  const ready = createReportHandler({ authorize: adminAuthorize(), store: { get: async (path) => { assert.equal(path, "studentReports/storage-check"); return { state: "missing" }; } }, log: (r) => logs.push(r) });
+  assert.deepEqual((await check(ready)).body, { storage: "ready" });
+  for (const token of [null, "phone1", "forged"]) assert.equal((await check(ready, token)).status, 403, `token ${token}`);
+  assert.deepEqual((await check(createReportHandler({ authorize: adminAuthorize(), store: null, storeProblem: "missing" }))).body, { storage: "not_configured", reason: "missing" });
+  assert.deepEqual((await check(createReportHandler({ authorize: adminAuthorize(), store: null, storeProblem: "invalid" }))).body, { storage: "not_configured", reason: "invalid" });
+  const refused = createReportHandler({ authorize: adminAuthorize(), store: { get: async () => { throw new Error("firestore 403"); } } });
+  assert.deepEqual((await check(refused)).body, { storage: "unavailable", reason: "firestore 403" });
+  // An authorizer without an admin check refuses.
+  assert.equal((await check(createReportHandler({ authorize: { student: async () => ({ ok: true }) }, store: null }))).status, 403);
+  assert.ok(logs.every((l) => !("report" in l)));
+});
+
+test("a failed save is logged with a short, safe reason, never the reply text or a key", async () => {
+  const logs = [];
+  const secret = "-----BEGIN PRIVATE KEY----- leaked";
+  for (const [err, reason] of [[new Error("firestore 403"), "firestore 403"], [new Error("token 400"), "token 400"], [new Error(secret), "error"],
+    [Object.assign(new Error("aborted"), { name: "AbortError" }), "timeout"], [new TypeError("fetch failed"), "network"]]) {
+    const handler = createReportHandler({ authorize: adminAuthorize(), store: { get: async () => ({ state: "found", fields: { uid: { stringValue: "u1" } } }), createOrUpdate: async () => { throw err; } }, log: (r) => logs.push(r) });
+    const r = await call(handler, { report: REPORT });
+    assert.deepEqual([r.status, r.body], [503, { error: "unavailable" }]);
+    assert.equal(logs.at(-1).reason, reason);
+  }
+  const missing = createReportHandler({ authorize: adminAuthorize(), store: null, storeProblem: "missing", log: (r) => logs.push(r) });
+  await call(missing, { report: REPORT });
+  assert.deepEqual([logs.at(-1).code, logs.at(-1).reason], ["no_service_account", "missing"]);
+  assert.doesNotMatch(JSON.stringify(logs), /PRIVATE KEY|leaked/);
+});
+
+test("the service account setting: missing, unusable, or a key pasted with its line breaks written as \\n", () => {
+  const key = "-----BEGIN PRIVATE KEY-----\nAAA\n-----END PRIVATE KEY-----\n";
+  assert.equal(serviceAccountProblem({}), "missing");
+  assert.equal(serviceAccountProblem({ FIREBASE_SERVICE_ACCOUNT: "  " }), "missing");
+  assert.equal(serviceAccountProblem({ FIREBASE_SERVICE_ACCOUNT: "{not json" }), "invalid");
+  assert.equal(serviceAccountProblem({ FIREBASE_SERVICE_ACCOUNT: JSON.stringify({ private_key: key }) }), "invalid");
+  assert.equal(serviceAccountProblem({ FIREBASE_SERVICE_ACCOUNT: JSON.stringify({ client_email: "a@b", private_key: key }) }), null);
+  assert.equal(serviceAccountFrom({ FIREBASE_SERVICE_ACCOUNT: JSON.stringify({ client_email: "a@b", private_key: key }) }).privateKey, key);
+  const pasted = JSON.stringify({ client_email: "a@b", private_key: key.replace(/\n/g, "\\n") });
+  assert.equal(serviceAccountFrom({ FIREBASE_SERVICE_ACCOUNT: pasted }).privateKey, key);
+  assert.equal(storageReason({ code: "ERR_JWK_INVALID", message: "secret" }), "ERR_JWK_INVALID");
+  assert.equal(storageReason({ code: "something else", message: "x" }), "error");
+});
+
+test("a key file exactly as Firebase downloads it is read, signs, and must be for this project", async () => {
+  const { privateKey } = await generateKeyPair("RS256", { extractable: true });
+  const pem = await exportPKCS8(privateKey);
+  // The shape of a Firebase Admin SDK key file, pretty-printed as downloaded. Made up here.
+  const file = JSON.stringify({
+    type: "service_account", project_id: "curiousai-2bc47", private_key_id: "0123abcd", private_key: pem,
+    client_email: "firebase-adminsdk-test@curiousai-2bc47.iam.gserviceaccount.com", client_id: "1", auth_uri: "https://accounts.google.com/o/oauth2/auth",
+    token_uri: "https://oauth2.googleapis.com/token", auth_provider_x509_cert_url: "https://www.googleapis.com/oauth2/v1/certs",
+    client_x509_cert_url: "https://www.googleapis.com/robot/v1/metadata/x509/x", universe_domain: "googleapis.com",
+  }, null, 2);
+  const env = { FIREBASE_SERVICE_ACCOUNT: file };
+  assert.equal(serviceAccountProblem(env, "curiousai-2bc47"), null);
+  assert.equal(serviceAccountProblem(env, "another-project"), "wrong_project");
+  const account = serviceAccountFrom(env);
+  assert.deepEqual([account.clientEmail, account.projectId, account.privateKey], ["firebase-adminsdk-test@curiousai-2bc47.iam.gserviceaccount.com", "curiousai-2bc47", pem]);
+  let asked = null;
+  const source = serviceTokenSource(account, { fetchImpl: async (url, options) => { asked = new URLSearchParams(options.body).get("assertion"); return { ok: true, json: async () => ({ access_token: "t", expires_in: 3600 }) }; } });
+  assert.equal(await source(), "t");
+  assert.match(asked, /^[\w-]+\.[\w-]+\.[\w-]+$/, "a signed request was sent");
+  // A private key that cannot be read is named as such, without any of its text.
+  const broken = serviceTokenSource({ ...account, privateKey: "-----BEGIN PRIVATE KEY-----\nnot a key\n-----END PRIVATE KEY-----\n" }, { fetchImpl: async () => assert.fail("no request with a broken key") });
+  await assert.rejects(broken(), (err) => storageReason(err) === "key unreadable" && !/BEGIN|not a key/.test(err.message));
 });

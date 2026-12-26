@@ -757,9 +757,12 @@ async function run() {
       check(JSON.stringify(sent[0].body) === JSON.stringify({ report: sampleReport }) && sent[1].body.report.title === "Ravi", "the report itself, and nothing else");
       check(!JSON.stringify(sent).includes("@example.invalid"), "no student details sent with the report");
       // Refused by the server (for example not approved): not retried.
-      reply = { ok: false, status: 403 };
+      reply = { ok: false, status: 403, json: async () => ({ error: "not_approved" }) };
       sent.length = 0;
-      check(await saveReport(sampleReport) === false && sent.length === 1, "a refusal is not retried");
+      const realWarn = console.warn, warned = [];
+      console.warn = (...args) => warned.push(args.join(" "));
+      try { check(await saveReport(sampleReport) === false && sent.length === 1, "a refusal is not retried"); } finally { console.warn = realWarn; }
+      check(warned.join() === "Report not saved: 403 not_approved", `console: ${warned}`);
       // The local test student, or no registration: nothing is sent.
       sent.length = 0;
       S.isTestStudent = true; await saveReport(sampleReport);
@@ -1296,6 +1299,54 @@ async function run() {
     check(ops.includes("get completedSessions/old-1") && visible("dashboard"), `refresh: ${ops}`);
     $("btnBackAdmin").click(); await wait(10);
     check(visible("adminDashboard") && !visible("dashboard") && shown().join() === "folder" && _adminView.folder === "2026" && !visible("btnLegacyRefresh"), "back to 2026 Admissions");
+  });
+
+  await record("admin: report saving and loading problems are shown on every view, and cleared when fixed", async () => {
+    const realFetch = globalThis.fetch;
+    let storage = { storage: "ready" };
+    const checks = [];
+    globalThis.fetch = async (url, options = {}) => {
+      if (url === "/api/report" && options.method === "GET") { checks.push(options.headers.Authorization); return { ok: true, status: 200, json: async () => storage }; }
+      return realFetch(url, options);
+    };
+    const alerts = () => [...$("admAlerts").querySelectorAll(".adm-alert")].map((p) => p.textContent);
+    const refresh = async () => { $("btnAdminRefresh").click(); await until(() => checks.length, "storage check"); await wait(5); checks.length = 0; };
+    try {
+      await refresh();
+      check(alerts().length === 0 && getComputedStyle($("admAlerts")).display === "none", `ready: ${alerts()}`);
+      storage = { storage: "not_configured", reason: "missing" };
+      await refresh();
+      check(alerts().length === 1 && alerts()[0].includes("New reports are not being saved") && alerts()[0].includes("FIREBASE_SERVICE_ACCOUNT is not set in Vercel"), `not configured: ${alerts()}`);
+      for (const view of ["history", "reports"]) { showAdminView(view); check(visible("admAlerts") && alerts().length === 1, `${view}: banner hidden`); }
+      storage = { storage: "unavailable", reason: "firestore 403" };
+      await refresh();
+      check(alerts()[0].includes("Cloud Datastore User"), `unavailable: ${alerts()}`);
+      // The admin's own sign-in is what asks; a student's token would be refused by the server.
+      $("btnAdminRefresh").click(); await until(() => checks.length, "check");
+      check(checks[0] === undefined || /^Bearer /.test(checks[0]), `check sent: ${checks[0]}`);
+      await wait(5); checks.length = 0;
+      // Saved reports that cannot be read (rules not published): said plainly, not an empty folder.
+      storage = { storage: "ready" };
+      globalThis.snapshotErrors = { studentReports: Object.assign(new Error("denied"), { code: "permission-denied" }) };
+      await refresh();
+      check(alerts().length === 1 && alerts()[0].includes("Saved reports (2027 Admissions) could not be loaded: access was refused") && alerts()[0].includes("studentReports"), `rules: ${alerts()}`);
+      globalThis.snapshotErrors = { completedSessions: Object.assign(new Error("offline"), { code: "unavailable" }) };
+      await refresh();
+      check(alerts().length === 1 && alerts()[0].includes("Older reports (2026 Admissions) could not be loaded. Check your connection"), `older: ${alerts()}`);
+      globalThis.snapshotErrors = {};
+      await refresh();
+      check(alerts().length === 0, `cleared: ${alerts()}`);
+      // The server cannot be reached, or the report service is missing.
+      globalThis.fetch = async (url, options = {}) => (url === "/api/report" && options.method === "GET" ? (checks.push(1), { ok: false, status: 404, json: async () => ({}) }) : realFetch(url, options));
+      await refresh();
+      check(alerts()[0]?.includes("/api/report) was not found"), `404: ${alerts()}`);
+    } finally {
+      globalThis.fetch = realFetch;
+      globalThis.snapshotErrors = {};
+      _reportProblems = { storage: null, reports: null, older: null };
+      renderReportProblems();
+      showAdminView("home");
+    }
   });
 
   await record("Refresh keeps the view, folder, tab, search and filters, and keeps the admin signed in", async () => {

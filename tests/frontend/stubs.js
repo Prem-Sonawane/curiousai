@@ -2,6 +2,7 @@
 globalThis.ops = [];
 globalThis.docs = { completedSessions: [], sessionRequests: [], admins: [], settings: [], registrationCounts: [], studentReports: [] };
 globalThis.listError = null; // set to make every query .get() fail
+globalThis.snapshotErrors = {}; // collection name -> error, to make its live queries fail
 globalThis.readError = null; // set to make every document read fail
 globalThis.writeError = null; // set to make the next document write fail (one-shot when `once`)
 globalThis.written = []; // [path, data] for every write, so tests can see what was stored
@@ -29,7 +30,7 @@ globalThis.confirm = (m) => { ops.push(`confirm ${m}`); return true; };
           if (listError) throw listError;
           return snapshot();
         },
-        onSnapshot: (next) => { next(snapshot()); return () => {}; },
+        onSnapshot: (next, error) => { if (snapshotErrors[name]) error?.(snapshotErrors[name]); else next(snapshot()); return () => {}; },
       };
     };
     return {

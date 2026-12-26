@@ -1923,6 +1923,9 @@ async function postReport(body) {
     try {
       const response = await fetch("/api/report", { method: "POST", headers: await authHeaders(), body });
       if (response.ok) return true;
+      // For whoever is checking the browser console: why the report was not stored. Nothing about the student.
+      const reply = await response.json().catch(() => ({}));
+      console.warn("Report not saved:", response.status, typeof reply?.error === "string" ? reply.error : "");
       if (response.status >= 400 && response.status < 500 && response.status !== 429) return false; // retrying will not help
     } catch { /* offline for a moment: try again */ }
     if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
@@ -2600,6 +2603,8 @@ function closeAdminDashboard() {
   _pendingDocs = [];
   _studentReports = new Map();
   _historyTab = "all";
+  _reportProblems = { storage: null, reports: null, older: null };
+  renderReportProblems();
   // Every admin table is emptied, not only the visible one, so no student data stays on the page.
   for (const id of ["admHistoryBody", "admFolderBody", "admHomeFolders", "admReportFolders"]) document.getElementById(id).replaceChildren();
   renderPendingCards([]);
@@ -3060,10 +3065,12 @@ function listenStudentReports() {
     .orderBy("updatedAt", "desc")
     .onSnapshot((snapshot) => {
       _studentReports = new Map(snapshot.docs.map((d) => [d.id, d.data()]));
+      if (_reportProblems.reports) { _reportProblems.reports = null; renderReportProblems(); }
       renderAdminView();
     }, (err) => {
       console.error("Student reports listener error:", err?.code ?? "unknown");
-      document.getElementById("admFolderEmpty").textContent = "Could not load reports. Check your connection and press Refresh.";
+      _reportProblems.reports = readProblem(err, "Saved reports (2027 Admissions)", "studentReports");
+      renderReportProblems();
     });
 }
 
@@ -3308,8 +3315,62 @@ async function downloadViewerReport() {
   }
 }
 
+/* ═══ ADMIN: REPORT SAVING AND LOADING PROBLEMS ═══════════
+   A student never sees a failed save, and an unreadable collection looks like an empty folder,
+   so problems are shown here, on every admin view: whether the server can store reports (asked
+   of /api/report, admins only), and whether the saved reports could be read.
+═══════════════════════════════════════════════════════════ */
+let _reportProblems = { storage: null, reports: null, older: null };
+
+function readProblem(err, what, collection) {
+  return err?.code === "permission-denied"
+    ? `${what} could not be loaded: access was refused. Check that the latest firestore.rules, which allow admins to read ${collection}, are published.`
+    : `${what} could not be loaded. Check your connection and press Refresh.`;
+}
+
+function renderReportProblems() {
+  const box = document.getElementById("admAlerts");
+  if (!box) return;
+  box.replaceChildren(...Object.values(_reportProblems).filter(Boolean).map((text) => el("p", "adm-alert", text)));
+}
+
+const STORAGE_REASONS = {
+  missing: "FIREBASE_SERVICE_ACCOUNT is not set in Vercel",
+  invalid: "FIREBASE_SERVICE_ACCOUNT in Vercel is not a valid service account key",
+  wrong_project: "FIREBASE_SERVICE_ACCOUNT in Vercel is a key for a different Firebase project",
+  "key unreadable": "the private key in FIREBASE_SERVICE_ACCOUNT could not be read",
+  "token 400": "Google refused the service account key",
+  "token 401": "Google refused the service account key",
+  "firestore 403": "the service account is not allowed to write to Firestore (it needs the Cloud Datastore User role)",
+  "firestore 404": "the Firestore database was not found for this project",
+  timeout: "Google did not answer in time",
+  network: "the server could not reach Google",
+};
+
+async function checkReportStorage() {
+  const uid = _adminUid;
+  let problem = null;
+  try {
+    const token = await fbAuth.currentUser?.getIdToken?.();
+    const response = await fetch("/api/report", { method: "GET", headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const reply = await response.json().catch(() => ({}));
+    const reason = STORAGE_REASONS[reply?.reason] ?? (typeof reply?.reason === "string" ? reply.reason : "unknown reason");
+    problem = response.status === 404 ? "New reports are not being saved: the report service (/api/report) was not found on the server. Check the deployment."
+      : !response.ok ? `Could not check whether reports are being saved (HTTP ${response.status}). Press Refresh to try again.`
+      : reply?.storage === "ready" ? null
+      : reply?.storage === "not_configured" ? `New reports are not being saved: report storage is not set up on the server (${reason}). See FIRESTORE_MIGRATION.md section 9.`
+      : `New reports may not be saving: the server could not store them (${reason}).`;
+  } catch {
+    problem = "Could not check whether reports are being saved: the server could not be reached. Press Refresh to try again.";
+  }
+  if (uid !== _adminUid) return; // signed out or switched account meanwhile
+  _reportProblems.storage = problem;
+  renderReportProblems();
+}
+
 function renderAdminDashboard() {
   if (!_adminUid || fbAuth.currentUser?.uid !== _adminUid) { closeAdminDashboard(); return; }
+  checkReportStorage();
   listenAccessSetting();
   listenPendingRequests();
   listenSessionHistory();
@@ -3336,6 +3397,7 @@ function listenCompletedSessions() {
         };
       }).sort((a, b) => (timeOf(b.completedAt)?.getTime() ?? -Infinity) - (timeOf(a.completedAt)?.getTime() ?? -Infinity));
 
+      if (_reportProblems.older) { _reportProblems.older = null; renderReportProblems(); }
       const counted = _adminSessions.filter(s => s._counted);
       document.getElementById("admTotalCount").textContent    = counted.length;
       document.getElementById("admCompleteCount").textContent = counted.filter(streamOf).length;
@@ -3343,8 +3405,9 @@ function listenCompletedSessions() {
 
       renderAdminView();
     }, (err) => {
-      console.error("Completed sessions listener error:", err);
-      document.getElementById("admFolderEmpty").textContent = "Could not load older reports. Check your connection and press Refresh.";
+      console.error("Completed sessions listener error:", err?.code ?? "unknown");
+      _reportProblems.older = readProblem(err, "Older reports (2026 Admissions)", "completedSessions");
+      renderReportProblems();
     });
 }
 

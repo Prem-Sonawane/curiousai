@@ -3427,3 +3427,8 @@ button.jr-card:hover { transform: translateY(-2px); box-shadow: var(--sh); borde
   .adm-viewer-actions { width: 100%; }
   .adm-viewer-actions .report-download { width: 100%; min-height: 44px; }
 }
+
+/* Admin: problems saving or loading reports */
+.adm-alerts { display: flex; flex-direction: column; gap: 8px; }
+.adm-alerts:empty { display: none; }
+.adm-alert { margin: 0; padding: 10px 14px; border: 1px solid rgba(239,68,68,.5); background: rgba(239,68,68,.1); border-radius: 8px; font-size: .82rem; color: var(--txt); overflow-wrap: anywhere; }
