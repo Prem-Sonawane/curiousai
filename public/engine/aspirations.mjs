@@ -33,6 +33,11 @@ export const QUALITIES = deepFreeze({
   discipline: { label: "hard work and discipline", areas: {}, words: ["hard work", "hardwork*", "works hard", "worked hard", "disciplin*", "dedicat*", "practice", "consisten*", "mehnat", "focus*", "calm*"] },
   overcoming: { label: "overcoming difficulties", areas: {}, words: ["struggle*", "overc*", "never gave up", "never gives up", "came from nothing", "difficult*", "poor family", "self made"] },
   recognition: { label: "success and recognition", areas: {}, words: ["famous", "fame", "success*", "rich", "money", "popular*", "respected"] },
+  // Offered on the role-model cards (journey.mjs). None points to a field of work: they say what
+  // a student values, which can lead to very different careers.
+  expertise: { label: "knowledge and expertise", areas: {}, words: ["expert*", "knowledge", "knowledgeable", "intelligen*", "brilliant", "genius", "knows so much"] },
+  problem_solving: { label: "solving difficult problems", areas: {}, words: ["solves problems", "solve problems", "solved problems", "problem solv*", "difficult problems", "tough problems", "hard problems"] },
+  contribution: { label: "contribution to society", areas: {}, words: ["contribut*", "for the country", "for the nation", "for society", "gave back", "gives back", "serve the country", "served the country", "for the people"] },
 });
 export const QUALITY_IDS = Object.freeze(Object.keys(QUALITIES));
 
@@ -110,6 +115,10 @@ export const FIGURES = deepFreeze({
   kiran_bedi: figure("Kiran Bedi", "law_policy", "kiran bedi"),
   sanjeev_kapoor: figure("Sanjeev Kapoor", "skilled", "sanjeev kapoor"),
   sabyasachi_mukherjee: figure("Sabyasachi Mukherjee", "design", "sabyasachi"),
+  // On the role-model cards (journey.mjs), with Sundar Pichai, Satya Nadella and A. P. J. Abdul Kalam.
+  ashneer_grover: figure("Ashneer Grover", "business", "ashneer grover", "ashneer"),
+  kiran_mazumdar_shaw: figure("Kiran Mazumdar-Shaw", "natural_sci", "kiran mazumdar shaw", "kiran mazumdar", "mazumdar shaw"),
+  devi_shetty: figure("Devi Shetty", "health", "devi shetty", "devi prasad shetty"),
 });
 
 // Who or what the student has in mind, when they tap instead of typing.

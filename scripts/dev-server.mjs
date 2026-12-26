@@ -15,13 +15,14 @@ const ENV_FILE = fileURLToPath(new URL("../.env.local", import.meta.url));
 if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 process.env.VERCEL_ENV ??= "development";
 const { default: conversation } = await import("../api/conversation.mjs");
+const speech = { "/api/stt": (await import("../api/stt.mjs")).default, "/api/tts": (await import("../api/tts.mjs")).default };
 
 const PORT = Number(process.env.PORT) || 8010;
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
-const MAX_BODY = 8 * 1024;
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg" };
+const MAX_BODY = 1_100_000; // each endpoint applies its own, smaller limit too
 
 // Just enough of Vercel's request and response helpers for api/conversation.mjs.
-async function api(req, res) {
+async function api(req, res, endpoint = conversation) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -32,13 +33,14 @@ async function api(req, res) {
   try { req.body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}; } catch { req.body = null; }
   res.status = (code) => { res.statusCode = code; return res; };
   res.json = (value) => { if (!res.hasHeader("Content-Type")) res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(value)); return res; };
-  await conversation(req, res);
+  await endpoint(req, res);
 }
 
 createServer(async (req, res) => {
   try {
     const path = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
     if (path === "/api/conversation") return await api(req, res);
+    if (speech[path]) return await api(req, res, speech[path]);
     const file = normalize(join(ROOT, path.endsWith("/") ? `${path}index.html` : path));
     if (!file.startsWith(ROOT + sep)) throw new Error("outside public/");
     const body = await readFile(file);

@@ -1,7 +1,10 @@
-// The Career Reasoning Activity: 24 fixed questions, 4 in each of 6 domains.
+// The Career Reasoning Activity. ITEM_BANK holds 24 drafted questions, 4 in each of 6 domains.
+// Students see ITEMS: a fixed form of 10 of them (FORM_PLAN), 2 in each of four domains and 1 in
+// each of the other two. The other 14 stay in the bank for review and for later forms.
 //
-// NOT READY FOR STUDENTS. Every item is an unreviewed draft. Two qualified people must
-// approve each one first. See APTITUDE_CONTENT_REVIEW.md, which a test keeps in step.
+// NOT READY FOR STUDENTS. Every item is an unreviewed draft, and the 10-question form has not
+// been tried with students. Two qualified people must approve each item first. See
+// APTITUDE_CONTENT_REVIEW.md, which a test keeps in step.
 //
 // Answers are visible to anyone who reads this file in a browser. That is acceptable
 // only because the activity is low-stakes: it is not an exam and decides nothing.
@@ -10,7 +13,7 @@
 
 import { APTITUDES } from "./vocabulary.mjs";
 
-export const FORM_VERSION = "form-1-draft";
+export const FORM_VERSION = "form-2-draft";
 
 const OPTION_IDS = ["a", "b", "c", "d"];
 
@@ -23,8 +26,8 @@ function item(id, domain, difficulty, question, options, answer, rationale, figu
   };
 }
 
-// Easier questions come first, and the domains take turns.
-export const ITEMS = deepFreeze([
+// The whole bank, easier questions first.
+export const ITEM_BANK = deepFreeze([
   // ---- Easy ----
   item("QUA-1", "quantitative", "easy",
     "A recipe for 4 people needs 2 cups of rice. How many cups are needed for 10 people?",
@@ -135,8 +138,18 @@ export const ITEMS = deepFreeze([
     "Start the water first. Cutting and washing take 6 + 4 = 10 minutes, which fits exactly while the water heats."),
 ]);
 
-/** Returns a list of problems. An empty list means the form is well made, not that it is approved. */
-export function validateItems(items = ITEMS) {
+// How many questions of each domain the student form has. Four domains get two questions, so a
+// result there rests on more than one answer. Spatial and practical get one each: the form has
+// room for 10 questions, and these two weigh least in the career areas that use aptitude.
+export const FORM_PLAN = Object.freeze({ quantitative: 2, logical: 2, verbal: 2, scientific: 2, spatial: 1, practical: 1 });
+
+// The student form, in the order shown: two easier questions first, then the domains take turns.
+export const FORM_IDS = Object.freeze(["QUA-1", "SCI-1", "LOG-2", "VER-2", "SPA-3", "PRA-2", "QUA-3", "LOG-3", "VER-3", "SCI-2"]);
+const BY_ID = new Map(ITEM_BANK.map((i) => [i.id, i]));
+export const ITEMS = Object.freeze(FORM_IDS.map((id) => BY_ID.get(id)));
+
+/** Returns a list of problems in the bank. An empty list means it is well made, not that it is approved. */
+export function validateItems(items = ITEM_BANK) {
   const problems = [];
   const bad = (i, why) => problems.push(`${i.id}: ${why}`);
   const seen = new Set();
@@ -158,6 +171,23 @@ export function validateItems(items = ITEMS) {
     const own = items.filter((i) => i.domain === domain).map((i) => i.difficulty).sort().join();
     if (own !== "easy,hard,medium,medium") problems.push(`${domain}: needs 1 easy, 2 medium and 1 hard question`);
   }
+  return problems;
+}
+
+/** Returns a list of problems in the student form: its size, its balance and its answers. */
+export function validateForm(items = ITEMS, plan = FORM_PLAN) {
+  const problems = [];
+  if (items.length !== 10) problems.push(`the form needs exactly 10 questions, not ${items.length}`);
+  if (new Set(items.map((i) => i?.id)).size !== items.length) problems.push("the form repeats a question");
+  for (const domain of APTITUDES) {
+    const count = items.filter((i) => i?.domain === domain).length;
+    if (count < 1) problems.push(`${domain}: not assessed`);
+    if (count !== plan[domain]) problems.push(`${domain}: has ${count} questions, the plan says ${plan[domain]}`);
+  }
+  if (Object.values(plan).reduce((a, b) => a + b, 0) !== items.length) problems.push("the plan does not add up to the form");
+  // No answer position should be used much more than another.
+  const positions = ["a", "b", "c", "d"].map((id) => items.filter((i) => i?.answer === id).length);
+  if (Math.max(...positions) - Math.min(...positions) > 1) problems.push("correct answers are not spread over the four positions");
   return problems;
 }
 

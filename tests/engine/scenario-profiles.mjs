@@ -103,7 +103,9 @@ export const PROFILES = {
       Q04: t("Maths is comfortable"), Q05: t("I sold handmade cards and earned money"), Q06: t("Check prices and offer a deal"),
       Q12: t("I want to become a CA"), Q07: t("In an office, with clients, organising their accounts"), Q08: t("Taking on challenges"),
       Q09: t("Accounting, quite clear"), Q13: t("I want PCM because everyone says it has more scope"),
-      "DS-STREAM-WHY": t("Everyone says it has more scope"), Q14: t("Actually I want commerce now, accountancy and economics sound right for me"), Q11: t("Nothing"),
+      "DS-STREAM-WHY": t("Everyone says it has more scope"),
+      // Q11 is the one question after Q13 in the journey order, so the change of mind comes there.
+      Q11: t("Nothing really. Actually I want commerce now, accountancy and economics sound right for me"),
     },
   },
 };
@@ -113,4 +115,7 @@ export const THIN = {
   Q01: t("Sometimes I draw, sometimes I help my mother in her shop"), Q02: t("Maybe design something or sell something"),
   Q03: t("Art and English are okay"), Q05: t("I made a poster for a school event"), Q07: t("With a few people, doing something creative"),
   Q08: t("Creating something new"), Q09: t("Maybe design or business, a few ideas"),
+  // The journey steps (journey.mjs), answered as briefly as the rest.
+  "JX-FIELDS": { journey: { fields: ["design", "marketing"], lenses: { design: "creative" } } },
+  "JX-SCENARIO": t("I would make posters and videos that get everyone talking"),
 };

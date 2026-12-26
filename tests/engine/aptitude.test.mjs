@@ -1,18 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ITEMS, validateItems } from "../../public/engine/aptitude-items.mjs";
+import { FORM_IDS, FORM_PLAN, FORM_VERSION, ITEMS, ITEM_BANK, validateForm, validateItems } from "../../public/engine/aptitude-items.mjs";
 import { DOMAIN_LABELS, addAptitude, createActivity, feedbackFor, scoreAnswers } from "../../public/engine/aptitude.mjs";
 import { APTITUDES } from "../../public/engine/vocabulary.mjs";
 import { CLUSTER_IDS, PART_WEIGHTS } from "../../public/engine/taxonomy.mjs";
-import { MIN_APTITUDE_ANSWERS, toEngineInput } from "../../public/engine/profile.mjs";
+import { MIN_APTITUDE_ANSWERS, aptitudeValue, minimumAnswers, toEngineInput } from "../../public/engine/profile.mjs";
+import { CLUSTERS } from "../../public/engine/taxonomy.mjs";
 import { scoreClusters } from "../../public/engine/score-clusters.mjs";
 import { scoreStreams } from "../../public/engine/score-streams.mjs";
 import { selectCards } from "../../public/engine/select-cards.mjs";
 import { createInterview } from "../../public/engine/interview.mjs";
 import { PROFILES, build, profileOf } from "./fixtures.mjs";
 
-const byId = Object.fromEntries(ITEMS.map((i) => [i.id, i]));
+const byId = Object.fromEntries(ITEM_BANK.map((i) => [i.id, i]));
 const answerOf = (id) => byId[id].options.find((o) => o.id === byId[id].answer);
 const wrongFor = (item) => item.options.find((o) => o.id !== item.answer).id;
 
@@ -35,13 +36,33 @@ const withoutAptitude = (name) => build({ ...PROFILES[name].answers, aptitude: u
 
 // --- Content ---
 
-test("24 unique items in 6 domains of 4, each with 1 easy, 2 medium and 1 hard", () => {
-  assert.equal(ITEMS.length, 24);
-  assert.equal(new Set(ITEMS.map((i) => i.id)).size, 24);
-  assert.equal(new Set(ITEMS.map((i) => i.question)).size, 24);
-  assert.deepEqual([...new Set(ITEMS.map((i) => i.domain))].sort(), [...APTITUDES].sort());
-  for (const d of APTITUDES) assert.equal(ITEMS.filter((i) => i.domain === d).length, 4, d);
+test("the bank keeps 24 unique items in 6 domains of 4, each with 1 easy, 2 medium and 1 hard", () => {
+  assert.equal(ITEM_BANK.length, 24);
+  assert.equal(new Set(ITEM_BANK.map((i) => i.id)).size, 24);
+  assert.equal(new Set(ITEM_BANK.map((i) => i.question)).size, 24);
+  assert.deepEqual([...new Set(ITEM_BANK.map((i) => i.domain))].sort(), [...APTITUDES].sort());
+  for (const d of APTITUDES) assert.equal(ITEM_BANK.filter((i) => i.domain === d).length, 4, d);
   assert.deepEqual(validateItems(), []);
+});
+
+test("students see exactly 10 questions, covering all six domains as planned", () => {
+  assert.equal(ITEMS.length, 10);
+  assert.equal(FORM_VERSION, "form-2-draft");
+  assert.deepEqual(ITEMS.map((i) => i.id), FORM_IDS);
+  assert.deepEqual(validateForm(), []);
+  assert.equal(Object.values(FORM_PLAN).reduce((a, b) => a + b, 0), 10);
+  for (const d of APTITUDES) {
+    assert.ok(FORM_PLAN[d] >= 1, d);
+    assert.equal(ITEMS.filter((i) => i.domain === d).length, FORM_PLAN[d], d);
+  }
+  // Every form item is a bank item, unchanged.
+  for (const i of ITEMS) assert.equal(i, byId[i.id]);
+  // The form check catches a form that is too long, unbalanced or missing a domain.
+  assert.match(validateForm([...ITEMS, byId["QUA-2"]]).join(), /exactly 10/);
+  assert.match(validateForm(ITEMS.filter((i) => i.domain !== "spatial").concat(byId["QUA-2"])).join(), /spatial: not assessed/);
+  // The first questions are the easier ones, and no domain comes twice in a row.
+  assert.deepEqual(ITEMS.slice(0, 2).map((i) => i.difficulty), ["easy", "easy"]);
+  for (let n = 1; n < ITEMS.length; n++) assert.notEqual(ITEMS[n].domain, ITEMS[n - 1].domain, ITEMS[n].id);
 });
 
 test("every item has 4 different options, one answer, a rationale and full metadata", () => {
@@ -66,7 +87,9 @@ test("validation catches broken items and approval without two reviewers", () =>
 });
 
 test("correct answers are spread evenly over the four positions", () => {
-  for (const id of "abcd") assert.equal(ITEMS.filter((i) => i.answer === id).length, 6, id);
+  for (const id of "abcd") assert.equal(ITEM_BANK.filter((i) => i.answer === id).length, 6, id);
+  const form = [..."abcd"].map((id) => ITEMS.filter((i) => i.answer === id).length);
+  assert.ok(Math.max(...form) - Math.min(...form) <= 1, String(form));
 });
 
 test("the answer key matches a separate written key", () => {
@@ -127,14 +150,15 @@ test("the rotation question has exactly one picture that is the turned shape", (
 });
 
 test("no item or message uses exam, ranking or negative language", () => {
-  const text = [...ITEMS.flatMap((i) => [i.question, i.rationale]), ...["right", "wrong", "skip"].flatMap((w) => feedbackFor(allOf(w)))].join(" ");
+  const text = [...ITEM_BANK.flatMap((i) => [i.question, i.rationale]), ...["right", "wrong", "skip"].flatMap((w) => feedbackFor(allOf(w)))].join(" ");
   assert.doesNotMatch(text, /\b(fail|failed|weak\w*|poor|below average|rank|score|percent\b|IQ|marks|JEE|NEET|PCM|PCB|stream)\b/i);
 });
 
 test("APTITUDE_CONTENT_REVIEW.md matches the items and asks for two reviewers", () => {
   const doc = readFileSync(new URL("../../APTITUDE_CONTENT_REVIEW.md", import.meta.url), "utf8");
   assert.match(doc, /Two qualified people must validate all 24 items/);
-  for (const i of ITEMS) {
+  assert.ok(doc.includes(`The student form (${FORM_VERSION}) uses these 10: ${FORM_IDS.join(", ")}.`), "the review sheet must list the 10-question form");
+  for (const i of ITEM_BANK) {
     for (const part of [`**${i.id}** · ${i.difficulty} · review: ${i.review.status}`, i.question, i.rationale, `Answer: **${i.answer}) ${answerOf(i.id).label}**`, `| ${i.id} |`, ...i.options.map((o) => `- ${o.id}) ${o.label}`)]) {
       assert.ok(doc.includes(part), `${i.id} is out of date in the review sheet: ${part}`);
     }
@@ -146,7 +170,7 @@ test("APTITUDE_CONTENT_REVIEW.md matches the items and asks for two reviewers", 
 test("one question at a time, with back, change, clear and skip", () => {
   const a = createActivity();
   assert.equal(a.view().number, 1);
-  assert.equal(a.view().total, 24);
+  assert.equal(a.view().total, 10);
   assert.equal(a.view().isFirst, true);
   a.back(); // nothing before the first
   assert.equal(a.view().number, 1);
@@ -175,32 +199,62 @@ test("the display never receives the answer or rationale", () => {
 
 // --- Scoring ---
 
-const domain = (extra) => ({ correct: 0, attempted: 0, skipped: 0, total: 4, coverage: 0, confidence: "limited", band: "limited_evidence", ...extra });
+const domain = (total, extra) => ({ correct: 0, attempted: 0, skipped: 0, total, coverage: 0, confidence: "limited", band: "limited_evidence", ...extra });
 
 test("all correct, all wrong and all skipped", () => {
-  const cases = {
-    right: domain({ correct: 4, attempted: 4, coverage: 1, confidence: "reasonable", band: "strong_here" }),
-    wrong: domain({ attempted: 4, coverage: 1, confidence: "reasonable", band: "not_shown_here" }),
-    skip: domain({ skipped: 4 }),
-  };
-  for (const [what, expected] of Object.entries(cases)) {
+  for (const what of ["right", "wrong", "skip"]) {
     const r = allOf(what);
     assert.equal(r.status, "complete");
     assert.deepEqual(Object.keys(r.domains), APTITUDES.slice());
-    for (const d of APTITUDES) assert.deepEqual(r.domains[d], expected, `${what} ${d}`);
+    for (const d of APTITUDES) {
+      const n = FORM_PLAN[d];
+      const expected = {
+        right: domain(n, { correct: n, attempted: n, coverage: 1, confidence: "indicative", band: "comfortable" }),
+        wrong: domain(n, { attempted: n, coverage: 1, confidence: "indicative", band: "not_shown_here" }),
+        skip: domain(n, { skipped: n }),
+      }[what];
+      assert.deepEqual(r.domains[d], expected, `${what} ${d}`);
+    }
     assert.ok(!("total" in r) && !("percent" in r), "there must be no overall score");
   }
 });
 
 test("mixed answers are scored per domain", () => {
-  const right = { quantitative: 4, logical: 3, verbal: 2, spatial: 1, scientific: 0, practical: 3 };
+  const right = { quantitative: 2, logical: 1, verbal: 0, spatial: 1, scientific: 0, practical: 0 };
   const r = run((item, n) => (n <= right[item.domain] ? "right" : "wrong"));
-  const bands = { quantitative: "strong_here", logical: "comfortable", verbal: "mixed", spatial: "not_shown_here", scientific: "not_shown_here", practical: "comfortable" };
+  const bands = { quantitative: "comfortable", logical: "mixed", verbal: "not_shown_here", spatial: "comfortable", scientific: "not_shown_here", practical: "not_shown_here" };
   for (const d of APTITUDES) {
     assert.equal(r.domains[d].correct, right[d]);
     assert.equal(r.domains[d].band, bands[d]);
   }
-  assert.deepEqual(toEngineInput(addAptitude(build(), r)).values.aptitude, { quantitative: 1, logical: 0.5, verbal: 0, spatial: -0.5, scientific: -0.5, practical: 0.5 });
+  assert.deepEqual(toEngineInput(addAptitude(build(), r)).values.aptitude, { quantitative: 0.5, logical: 0, verbal: -0.25, spatial: 0.25, scientific: -0.25, practical: -0.125 });
+});
+
+test("the scoring table: fewer questions count for less, and the first form reads as before", () => {
+  // Two questions: half the first form's values. One question: a quarter.
+  assert.deepEqual([0, 1, 2].map((correct) => aptitudeValue({ correct, attempted: 2, total: 2 })), [-0.25, 0, 0.5]);
+  assert.deepEqual([0, 1].map((correct) => aptitudeValue({ correct, attempted: 1, total: 1 })), [-0.125, 0.25]);
+  // A domain is read only when all of its one or two questions were answered.
+  assert.equal(aptitudeValue({ correct: 1, attempted: 1, total: 2 }), undefined);
+  assert.equal(aptitudeValue({ correct: 0, attempted: 0, total: 1 }), undefined);
+  assert.deepEqual([1, 2, 4].map(minimumAnswers), [1, 2, 3]);
+  // Results stored from the first form (no total, or a total of 4) keep their old values.
+  assert.deepEqual([0, 1, 2, 3, 4].map((correct) => aptitudeValue({ correct, attempted: 4 })), [-0.5, -0.5, 0, 0.5, 1]);
+  assert.deepEqual([0, 1, 2, 3, 4].map((correct) => aptitudeValue({ correct, attempted: 4, total: 4 })), [-0.5, -0.5, 0, 0.5, 1]);
+  assert.equal(aptitudeValue({ correct: 2, attempted: 2, total: 4 }), undefined);
+  // No result is ever stronger than the first form's best, or weaker than its worst.
+  for (const total of [1, 2]) for (let correct = 0; correct <= total; correct++) {
+    const v = aptitudeValue({ correct, attempted: total, total });
+    assert.ok(v >= -0.5 && v <= 1, `${correct}/${total}`);
+  }
+});
+
+test("stored results with impossible numbers are ignored, never scored", () => {
+  for (const bad of [{ correct: 3, attempted: 2, total: 2 }, { correct: 1, attempted: 3, total: 2 }, { correct: 1, attempted: 1, total: 0 }, { correct: 1, attempted: 1, total: 9 }, { correct: 1, attempted: 1, total: "2" }]) {
+    const p = { ...build(), aptitude: { status: "complete", formVersion: FORM_VERSION, domains: { verbal: bad } } };
+    assert.deepEqual(toEngineInput(p).ignored, ["aptitude.domains.verbal"], JSON.stringify(bad));
+    assert.equal(toEngineInput(p).values.aptitude.verbal, undefined);
+  }
 });
 
 test("an unfinished activity is marked partial, and unseen questions are not 'skipped'", () => {
@@ -213,13 +267,20 @@ test("an unfinished activity is marked partial, and unseen questions are not 'sk
 });
 
 test("too few answers is limited evidence, never a weakness", () => {
-  assert.equal(MIN_APTITUDE_ANSWERS, 3);
-  for (const [attempts, limited] of [[0, true], [1, true], [2, true], [3, false], [4, false]]) {
+  assert.equal(MIN_APTITUDE_ANSWERS, 3); // still the rule for results from the first form
+  // Answer the first `attempts` questions of each domain wrongly and skip the rest.
+  for (const attempts of [0, 1, 2]) {
     const r = run((_, n) => (n <= attempts ? "wrong" : "skip"));
     const profile = addAptitude(build(), r);
-    assert.equal(r.domains.spatial.confidence, limited ? "limited" : "reasonable");
-    assert.equal(profile.evidence.length, limited ? 0 : 6, `${attempts}`);
-    for (const c of scoreClusters(profile)) assert.equal(c.fit, limited ? 50 : 47.5, `${attempts} answered`);
+    const read = APTITUDES.filter((d) => attempts >= FORM_PLAN[d]);
+    for (const d of APTITUDES) assert.equal(r.domains[d].confidence, read.includes(d) ? "indicative" : "limited", `${attempts} ${d}`);
+    assert.equal(profile.evidence.length, read.length, `${attempts}`);
+    // Each cluster moves only by its own weights on the domains that were read.
+    for (const c of scoreClusters(profile)) {
+      const part = read.reduce((sum, d) => sum + (CLUSTERS[c.clusterId].weights.aptitude[d] ?? 0) * aptitudeValue({ correct: 0, attempted: FORM_PLAN[d], total: FORM_PLAN[d] }), 0);
+      assert.ok(Math.abs(c.fit - (50 + 50 * PART_WEIGHTS.aptitude * part)) < 1e-9, `${attempts} answered, ${c.clusterId}`);
+      assert.ok(c.fit >= 50 - 50 * PART_WEIGHTS.aptitude * 0.25 - 1e-9, "all wrong costs at most a quarter of the old maximum");
+    }
   }
 });
 
@@ -253,6 +314,7 @@ test("no possible result can name a stream or a career match without interview e
 });
 
 test("aptitude is at most 10% of a cluster: +5 or -2.5 points, for every profile", () => {
+  // With the 10-question form the most it can move is smaller still: +2.5 or -1.25 points.
   assert.ok(PART_WEIGHTS.aptitude <= 0.10);
   for (const name of Object.keys(PROFILES)) {
     const fits = (p) => Object.fromEntries(scoreClusters(p).map((c) => [c.clusterId, c.fit]));
@@ -261,7 +323,7 @@ test("aptitude is at most 10% of a cluster: +5 or -2.5 points, for every profile
       const after = fits(addAptitude(withoutAptitude(name), allOf(what)));
       for (const id of CLUSTER_IDS) {
         const change = after[id] - none[id];
-        assert.ok(change <= 5 + 1e-6 && change >= -2.5 - 1e-6, `${name} ${id} ${change}`);
+        assert.ok(change <= 2.5 + 1e-6 && change >= -1.25 - 1e-6, `${name} ${id} ${change}`);
       }
     }
   }
@@ -291,14 +353,14 @@ test("interests outweigh aptitude four to one", () => {
 test("results join the interview profile without changing anything else", () => {
   const before = profileOf("design");
   const copy = structuredClone(before);
-  const results = run((_, n) => (n === 1 ? "skip" : "right"));
+  const results = run((item, n) => (item.domain === "verbal" && n === 2 ? "skip" : "right"));
   const after = addAptitude(before, results);
   assert.deepEqual(before, copy); // the original is not modified
   const { aptitude, evidence, ...rest } = after;
   const { aptitude: _a, evidence: _e, ...restBefore } = before;
   assert.deepEqual(rest, restBefore);
   assert.deepEqual(aptitude, results);
-  assert.equal(evidence.length, before.evidence.length + 6);
+  assert.equal(evidence.length, before.evidence.length + 5); // verbal, half skipped, adds nothing
   assert.deepEqual(toEngineInput(after).ignored, []);
   assert.ok(!toEngineInput(after).answered.has("APT")); // never counts as an interview answer
   assert.deepEqual(addAptitude(after, results), after); // repeating it does not add twice

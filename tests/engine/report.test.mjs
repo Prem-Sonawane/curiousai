@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { CONFIDENCE_BADGES, DISCLAIMER, REASONING_LABELS, REPORT_TITLE, buildReport, reportText } from "../../public/engine/report.mjs";
-import { AREA_COLOURS, MAX_PAGES, PDF_FILENAME, createReportPdf, layoutReport, widthOf } from "../../public/engine/pdf.mjs";
+import { AREA_COLOURS, PAGE_COUNT, PDF_FILENAME, createReportPdf, layoutReport, widthOf } from "../../public/engine/pdf.mjs";
+import { OUTLOOK_CHARS, OUTLOOK_LIMITS } from "../../public/engine/career-outlook.mjs";
 import { createInterview } from "../../public/engine/interview.mjs";
 import { addAptitude, createActivity } from "../../public/engine/aptitude.mjs";
-import { ITEMS } from "../../public/engine/aptitude-items.mjs";
+import { FORM_PLAN, ITEMS } from "../../public/engine/aptitude-items.mjs";
 import { CLUSTERS } from "../../public/engine/taxonomy.mjs";
 import { scoreClusters } from "../../public/engine/score-clusters.mjs";
 import { decideStream } from "../../public/engine/stream-decision.mjs";
@@ -62,21 +63,24 @@ const STREAM_NAMES = Object.values(STREAM_LABELS);
 
 // --- Structure ---
 
-test("every report has the ten parts, in order, with no broken text", () => {
+test("every report is exactly two pages: sections 1 to 4, then the five careers", () => {
   for (const [name, script] of Object.entries(SCRIPTS)) {
     for (const picks of [PICKS, []]) {
       const r = reportFor(script, { picks });
       assert.equal(r.title, REPORT_TITLE);
       assert.equal(r.disclaimer, DISCLAIMER);
-      assert.equal(r.pages.length, 3, name);
-      assert.deepEqual(sections(r).map((s) => s.id), ["overview", "verdict", "why", "subjects", "charts", "aptitude", "careers", "insights", "roadmap", "skills", "alternatives", "steps"]);
-      const numbered = sections(r).map((s) => s.title).filter((t) => /^\d+\. /.test(t)).map((t) => Number(t.split(".")[0]));
-      assert.deepEqual(numbered, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], name);
+      assert.equal(r.pages.length, 2, name);
+      assert.deepEqual(r.pages[0].sections.map((s) => s.id), ["overview", "verdict", "charts", "aptitude"]);
+      assert.deepEqual(r.pages[1].sections.map((s) => s.id), ["careers"]);
+      assert.deepEqual(sections(r).map((s) => Number(s.title.split(".")[0])), [1, 2, 3, 4, 5], name);
+      assert.equal(part(r, "charts").charts.length, 3);
+      assert.equal(part(r, "aptitude").rows.length, 6);
+      assert.equal(part(r, "careers").cards.length, 5);
       for (const line of reportText(r)) {
         assert.equal(typeof line, "string");
         assert.doesNotMatch(line, /undefined|null|NaN|\[object|\s{2}|\.\.(?!\.)|^\s|\s$|\(\)| ,/, `${name}: "${line}"`);
       }
-      for (const s of sections(r).filter((x) => x.kind === "groups")) assert.ok(s.groups.every((g) => g.items.length > 0), `${name}: empty group in ${s.id}`);
+      assert.ok(part(r, "overview").groups.every((g) => g.items.length > 0) && part(r, "overview").groups.length <= 6, name);
     }
   }
 });
@@ -136,35 +140,34 @@ test("random students: always exactly one of the four streams, never a list, nev
 });
 
 test("an unsure student still gets one stream, with low confidence and the reasons for doubt", () => {
-  const v = part(reportFor(SCRIPTS.unsure, { picks: [] }), "verdict");
+  const data = finished(SCRIPTS.unsure);
+  const v = part(buildReport({ ...data, picks: [] }), "verdict");
   assert.ok(STREAM_NAMES.includes(v.direction));
   assert.equal(v.confidence, "low");
   assert.match(v.badge, /LOW CONFIDENCE/);
-  const doubts = v.limitations.map((l) => l.text).join(" ");
+  assert.ok(v.cautions.length > 0, "a low-confidence stream always says why");
+  const doubts = decideStream(data.profile, { ruledOut: data.ruledOut, picks: [] }).limitations.join(" ");
   assert.match(doubts, /do not point strongly|Class 11 and 12 subjects|five favourite careers/);
 });
 
 test("a student who rejects Science never gets Science, and is told why", () => {
   const r = reportFor(SCRIPTS.antiScience);
   assert.ok(!["PCM", "PCB"].includes(part(r, "verdict").stream));
-  assert.ok(!part(r, "subjects").groups.some((g) => g.items.some((i) => /^(Physics|Chemistry|Biology)$/.test(i.text) && g.label === "Core subjects")));
+  assert.doesNotMatch(part(r, "verdict").subjects, /Physics|Biology/);
   assert.match(chartOf(r, "directions").reading, /Science is left out because you said no to it/);
   assert.ok(!chartOf(r, "directions").rows.some((row) => /Science/.test(row.label)));
 });
 
-// --- Choices and evidence stay apart ---
-
-test("the student's five choices are shown in their order, apart from the engine's careers", () => {
+test("page 2 shows the student's own five, in their order, and keeps the engine's finds apart", () => {
   const data = finished(SCRIPTS.design);
-  const r = buildReport({ ...data, picks: PICKS });
-  const c = part(r, "careers");
-  assert.deepEqual(c.chosen.map((x) => x.id), PICKS);
-  assert.deepEqual(c.chosen.map((x) => x.place), [1, 2, 3, 4, 5]);
-  // The engine's list does not depend on what the student chose.
-  const other = part(buildReport({ ...data, picks: ["nurse", "pharmacist", "banking_professional", "journalist", "civil_engineer"] }), "careers");
-  assert.deepEqual(c.aligned.map((x) => x.id), other.aligned.map((x) => x.id));
-  assert.deepEqual(matchCareers(data.profile, { ruledOut: data.ruledOut }).top.slice(0, c.aligned.length), c.aligned.map((x) => x.id));
-  assert.ok(c.aligned.every((x) => x.status === "aligned"));
+  const c = part(buildReport({ ...data, picks: PICKS }), "careers");
+  assert.deepEqual(c.cards.map((x) => x.id), PICKS);
+  assert.deepEqual(c.cards.map((x) => x.choice), [1, 2, 3, 4, 5].map((n) => `Your choice ${n}`));
+  for (const x of c.also) assert.ok(!PICKS.includes(x.id) && matchCareers(data.profile, { ruledOut: data.ruledOut }).top.includes(x.id));
+  // With fewer than five chosen, the engine fills the places, labelled as suggestions, never as their choice.
+  const two = part(buildReport({ ...data, picks: ["doctor", "lawyer"] }), "careers").cards;
+  assert.deepEqual(two.slice(0, 2).map((x) => [x.id, x.choice]), [["doctor", "Your choice 1"], ["lawyer", "Your choice 2"]]);
+  assert.ok(two.slice(2).every((x) => x.choice === "Suggested by your answers") && two.length === 5);
 });
 
 test("choosing careers never changes a stream fit or the engine's ranking", () => {
@@ -184,39 +187,36 @@ test("degree eligibility is shown honestly: a goal the stream does not open is n
   const v = part(r, "verdict");
   assert.equal(v.stream, "PCM");
   assert.ok(v.cautions.some((x) => /Doctor usually needs Biology/.test(x.text)), JSON.stringify(v.cautions));
-  const mbbs = part(r, "roadmap").groups.find((g) => g.label.startsWith("MBBS"));
-  assert.match(mbbs.items[0].text, /^Not open with this stream: needs Biology/);
-  assert.match(mbbs.items[1].text, /NEET UG/);
-  const doctor = part(r, "careers").chosen.find((x) => x.id === "doctor");
-  assert.match(doctor.statusLabel, /Not open with this stream \(needs Biology\)\. Streams that can lead here: Science \(PCB\)/);
-  assert.ok(part(r, "why").groups.find((g) => g.label === "Not open with this stream").items.some((i) => /Doctor needs Biology/.test(i.text)));
+  const doctor = part(r, "careers").cards.find((x) => x.id === "doctor");
+  assert.match(doctor.fit, /Not open with Science \(PCM\): needs Biology$/);
+  assert.match(part(r, "careers").cards.find((x) => x.id === "software_engineer").fit, /Open with Science \(PCM\)$/);
 });
 
-test("the subject combination separates core subjects from optional ones", () => {
-  const s = part(reportFor(SCRIPTS.talkative), "subjects");
-  const group = (label) => s.groups.find((g) => g.label === label)?.items.map((i) => i.text) ?? [];
-  assert.deepEqual(group("Core subjects"), ["Accountancy", "Business Studies", "Economics", "English"]);
-  assert.ok(group("Optional, if your school offers them").includes("Mathematics"));
-  assert.ok(group("You said you would enjoy").includes("Business Studies") && group("You are curious about").includes("Accountancy"));
-  assert.match(s.intro, /not fixed packages/);
+test("the recommended stream says what it usually studies", () => {
+  assert.match(part(reportFor(SCRIPTS.talkative), "verdict").subjects, /^Usually studies Accountancy, Business Studies, Economics and English\.$/);
+  assert.match(part(reportFor(SCRIPTS.pcm), "verdict").subjects, /Physics, Chemistry, Mathematics and English/);
 });
 
 test("missing evidence is disclosed, not hidden", () => {
-  const v = part(reportFor(STUDENTS.design.script, { picks: [] }), "verdict");
-  const text = v.limitations.map((l) => l.text).join(" ");
+  const data = finished(STUDENTS.design.script);
+  const text = decideStream(data.profile, { ruledOut: data.ruledOut, picks: [] }).limitations.join(" ");
   assert.match(text, /Class 11 and 12 subjects/);
   assert.match(text, /did not choose your five favourite careers/);
+  const v = part(buildReport({ ...data, picks: [] }), "verdict");
+  assert.ok(v.cautions.some((c) => /Class 11 and 12 subjects|five favourite careers/.test(c.text)), JSON.stringify(v.cautions));
 });
 
-test("insights keep what the student said apart from what was inferred", () => {
-  const r = reportFor(SCRIPTS.talkative);
-  const groups = Object.fromEntries(part(r, "insights").groups.map((g) => [g.label, g.items.map((i) => i.text)]));
-  assert.ok(groups["What you told us"].some((t) => /Subjects you would enjoy: Business Studies and Economics/.test(t)), JSON.stringify(groups));
-  if (groups["What we inferred"]) assert.ok(groups["What we inferred"].every((t) => /suggest/.test(t)));
-  assert.ok(groups["Patterns in the careers you chose"]?.length >= 1);
+test("every career card has all five kinds of information, within its limits", () => {
+  for (const script of Object.values(SCRIPTS)) {
+    for (const c of part(reportFor(script), "careers").cards) {
+      assert.ok(c.title && c.overview && c.india && c.international && c.outlook && c.whoMayEnjoy, c.id);
+      assert.ok(c.opportunities.length >= 2 && c.industries.length >= 2 && c.skills.length >= 2, c.id);
+      for (const f of ["overview", "india", "international", "outlook", "whoMayEnjoy"]) {
+        assert.ok(c[f].split(/\s+/).length <= OUTLOOK_LIMITS[f] && c[f].length <= OUTLOOK_CHARS[f], `${c.id}.${f}: ${c[f]}`);
+      }
+    }
+  }
 });
-
-// --- Every sentence rests on real evidence ---
 
 test("every reason ID points at evidence that is really in the profile or the choices", () => {
   for (const [name, script] of Object.entries(SCRIPTS)) {
@@ -224,7 +224,7 @@ test("every reason ID points at evidence that is really in the profile or the ch
     const r = buildReport({ ...data, picks: PICKS });
     const d = data.profile.discovery;
     const decision = decideStream(data.profile, { ruledOut: data.ruledOut, picks: PICKS });
-    const items = [...part(r, "verdict").reasons, ...part(r, "overview").groups.flatMap((g) => g.items), ...part(r, "why").groups.flatMap((g) => g.items)];
+    const items = [...part(r, "verdict").reasons, ...part(r, "overview").groups.flatMap((g) => g.items)];
     for (const { id, text } of items.filter((x) => !["more", "thin", "preference"].includes(x.id))) {
       const [kind, ref = ""] = id.split(":");
       const refs = ref.split("+");
@@ -239,7 +239,7 @@ test("every reason ID points at evidence that is really in the profile or the ch
         curious: () => data.profile.statedAspirations.some((a) => a.clusterId === ref && a.source === "own_choice"),
         avoid: () => [...data.ruledOut.clusterIds, ...data.profile.constraints.avoidConditions].includes(ref),
         area: () => refs.every((x) => scoreClusters(data.profile).some((c) => c.clusterId === x)),
-        aptitude: () => data.profile.aptitude.domains[ref]?.confidence === "reasonable",
+        aptitude: () => ["reasonable", "indicative"].includes(data.profile.aptitude.domains[ref]?.confidence),
         lifestyle: () => data.profile.lifestyle.steadyIncomeImportant === true,
         rejected: () => data.ruledOut.science === true,
         goals: () => ref === "none" || refs.every((x) => PICKS.includes(x) || data.profile.aspirations.some((a) => a.careerId)),
@@ -279,7 +279,7 @@ test("typed words, family wishes and personal details never reach the report or 
     assert.doesNotMatch(text, /Zubin|Qureshi|Nashik|98765|mail\.in|UID123|redraw|all day|father|parents|family|pilot/i);
   }
   // The family's wish for PCB is not counted as the student's own preference.
-  assert.equal(part(r, "overview").groups.find((g) => g.label === "Stream you were thinking about").items[0].text, "Not decided yet");
+  assert.equal(part(r, "overview").groups.find((g) => g.label === "Stream in mind").items[0].text, "Not decided yet");
 });
 
 // --- Missing data ---
@@ -340,14 +340,14 @@ test("the PDF has exactly the report's text, in order", () => {
   }
 });
 
-test("the PDF is A4, three to six pages, with every page numbered", () => {
+test("the PDF is exactly two A4 pages, each numbered", () => {
+  assert.equal(PAGE_COUNT, 2);
   for (const script of Object.values(SCRIPTS)) {
     const file = bytesOf(reportFor(script));
-    const pages = file.match(/\/Type \/Page\b/g).length;
-    assert.ok(pages >= 3 && pages <= MAX_PAGES, `${pages}`);
-    assert.match(file, new RegExp(`/Count ${pages}\\b`));
-    assert.equal(file.match(/\/MediaBox \[0 0 595 842\]/g).length, pages);
-    assert.equal(file.match(/\(Page \d of \d\) Tj/g).length, pages);
+    assert.equal(file.match(/\/Type \/Page\b/g).length, 2);
+    assert.match(file, /\/Count 2\b/);
+    assert.equal(file.match(/\/MediaBox \[0 0 595 842\]/g).length, 2);
+    assert.equal(file.match(/\(Page \d of 2\) Tj/g).length, 2);
   }
 });
 
@@ -379,7 +379,7 @@ test("nothing is cut off or too small, for hundreds of varied students", () => {
     const picks = [...LIBRARY].sort(() => next() - 0.5).slice(0, i % 6).map((c) => c.id);
     const r = buildReport({ profile: addAptitude(profile, activity.results()), ruledOut, picks });
     const { scale, pages } = layoutReport(r); // throws if it cannot fit
-    assert.ok(pages.length >= 3 && pages.length <= MAX_PAGES);
+    assert.equal(pages.length, 2);
     pages.forEach((ops, n) => assertInside(ops.join("\n"), `student ${i}, page ${n + 1}`));
     scales.push(scale);
   }
@@ -392,13 +392,13 @@ test("a section that cannot fit on a page is refused, never cut off", () => {
   assert.throws(() => createReportPdf(r), { code: "TOO_LONG" });
 });
 
-test("the PDF draws each chart from the same data", () => {
+test("the PDF draws each chart from the same data, all on page 1", () => {
   const r = reportFor(SCRIPTS.business, { plan: (i) => (i.domain === "verbal" ? null : i.id !== "QUA-1") });
-  const page = layoutReport(r).pages.map((ops) => ops.join("\n")).join("\n");
+  const page = layoutReport(r).pages[0].join("\n");
   assert.equal((page.match(/ w 0 J [\d.]+ [\d.]+ [\d.]+ RG/g) ?? []).length, chartOf(r, "interests").rows.length);
-  assert.equal((page.match(/ 0\.8 w .* h B$/gm) ?? []).length, 5 + part(r, "steps").items.length); // radar dots, and the step numbers
+  assert.equal((page.match(/ 0\.8 w .* h B$/gm) ?? []).length, 5); // radar dots: verbal was skipped, so it has none
   assert.equal((page.match(/ 1\.1 w .* h S$/gm) ?? []).length, 2);
-  assert.equal((page.match(/\[2 2\] 0 d .* B \[\] 0 d/g) ?? []).length, 5);
+  assert.equal((page.match(/\[2 2\] 0 d .* B \[\] 0 d/g) ?? []).length, 1 + FORM_PLAN.verbal); // the legend, and one cell for each skipped verbal question
 });
 
 test("career areas have the same colours on screen and in the PDF", () => {
@@ -421,7 +421,7 @@ test("hostile text is written as plain characters in the PDF", () => {
   const hostile = String.raw`) Tj ET /JS (alert) \ <img src=x onerror="x"> (unbalanced`;
   const report = structuredClone(reportFor(SCRIPTS.design));
   report.title = hostile; report.intro = "Café – “quoted” · नमस्ते";
-  part(report, "verdict").badge = hostile; part(report, "careers").aligned[0].summary = hostile; part(report, "steps").items[0].text = hostile;
+  part(report, "verdict").badge = hostile; part(report, "careers").cards[0].overview = hostile; part(report, "careers").note = hostile;
   const bytes = createReportPdf(report);
   const strings = pdfText(bytes);
   assert.equal(squash(strings).replace(/\?{3,}/, "?"), squash(reportText(report)).replace(/नमस्ते/, "?"));
@@ -434,7 +434,7 @@ test("report, chart and PDF code makes no request and loads nothing", () => {
   const original = globalThis.fetch;
   globalThis.fetch = () => assert.fail("network used");
   try { createReportPdf(reportFor(STUDENTS.health.script)); } finally { globalThis.fetch = original; }
-  for (const file of ["report", "pdf", "stream-decision", "career-match", "library-cards", "career-library", "pathways", "discovery", "study-direction"]) {
+  for (const file of ["report", "pdf", "stream-decision", "career-match", "library-cards", "career-library", "career-outlook", "pathways", "discovery", "study-direction"]) {
     assert.doesNotMatch(readFileSync(new URL(`../../public/engine/${file}.mjs`, import.meta.url), "utf8"), /fetch\(|XMLHttp|sendBeacon|WebSocket|gemini|https?:|import\(/i, file);
   }
   assert.ok(LIBRARY_BY_ID.size === 20);

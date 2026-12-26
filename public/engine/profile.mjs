@@ -34,14 +34,29 @@ const own = (obj, key) => (Object.hasOwn(obj, key) ? obj[key] : undefined);
 /** Removes floating-point noise, so equal scores really compare as equal. */
 export const tidy = (n) => Math.round(n * 1e9) / 1e9 + 0;
 
-// Correct answers out of 4 -> scoring value (section 4.2).
-const APTITUDE_VALUES = [-0.5, -0.5, 0, 0.5, 1];
-/** With fewer answers than this, a domain says nothing. Skipping is never a weakness. */
+// Aptitude scoring (section 4.2, revised for the 10-question form; see APTITUDE_CONTENT_REVIEW.md).
+// The share of a domain's answers that are correct gives a base value, as in the first form:
+//   a quarter or less -0.5, half 0, three quarters 0.5, all 1.
+// The base is then scaled by how many questions the domain has, out of the first form's 4,
+// because fewer questions are weaker evidence: 2 questions count half, 1 question a quarter.
+//   2 questions: 0 right -0.25, 1 right 0, 2 right 0.5.   1 question: wrong -0.125, right 0.25.
+// The first form (4 questions a domain) keeps its old values, so stored results read the same.
+const FULL_FORM = 4;
+const baseValue = (share) => (share <= 0.25 ? -0.5 : share < 0.75 ? 0 : share < 1 ? 0.5 : 1);
+/** The first form's minimum. Kept for results stored from it. */
 export const MIN_APTITUDE_ANSWERS = 3;
 
+/**
+ * How many answers a domain needs before it says anything. Skipping is never a weakness.
+ * A domain with 4 questions needs 3. A domain with 1 or 2 needs all of them.
+ */
+export const minimumAnswers = (total = FULL_FORM) => (total >= FULL_FORM ? MIN_APTITUDE_ANSWERS : Math.max(1, total));
+
 /** A domain's scoring value, or undefined when there is too little evidence. */
-export function aptitudeValue({ correct, attempted }) {
-  return attempted >= MIN_APTITUDE_ANSWERS ? APTITUDE_VALUES[correct] : undefined;
+export function aptitudeValue({ correct, attempted, total = FULL_FORM }) {
+  if (!(total >= 1) || attempted < minimumAnswers(total)) return undefined;
+  if (total >= FULL_FORM) return baseValue(correct / FULL_FORM);
+  return tidy(baseValue(correct / attempted) * (total / FULL_FORM));
 }
 
 const SAFE_ID = /^[A-Za-z0-9_.-]{1,60}$/;
@@ -129,10 +144,12 @@ export function toEngineInput(profile) {
       const d = own(domains, id);
       if (d === undefined) continue;
       const { correct, attempted } = object(d);
-      const valid = Number.isInteger(correct) && Number.isInteger(attempted)
-        && correct >= 0 && correct <= attempted && attempted <= 4;
+      // Results without a total come from the first form, which had 4 questions in every domain.
+      const total = own(object(d), "total") ?? 4;
+      const valid = Number.isInteger(correct) && Number.isInteger(attempted) && Number.isInteger(total)
+        && correct >= 0 && correct <= attempted && attempted <= total && total >= 1 && total <= 4;
       if (!valid) { ignored.push(`aptitude.domains.${id}`); continue; }
-      const value = aptitudeValue({ correct, attempted });
+      const value = aptitudeValue({ correct, attempted, total });
       if (value !== undefined) values.aptitude[id] = value;
     }
   }

@@ -14,6 +14,7 @@ import { CLUSTERS } from "./taxonomy.mjs";
 import { KINDS, QUALITIES, describe, qualitiesFor } from "./aspirations.mjs";
 import { CAREER_BY_ID } from "./careers.mjs";
 import { CLASS12_SUBJECTS, STREAM_LABELS } from "./pathways.mjs";
+import { MAX_PERSONALITIES, MOTIVATION_CARDS, PERSONALITIES } from "./journey.mjs";
 
 const interest = (trait, value) => ["interest", trait, value];
 const motive = (trait, value = 1) => ["motivation", trait, value];
@@ -172,12 +173,19 @@ export const CORE_QUESTIONS = deepFreeze([
   {
     // Kept apart from the scored questions: the answers become aspirations, never evidence.
     id: "Q12", topic: "who or what inspires you",
-    text: "Is there anyone whose professional journey inspires you, or is there a profession you have always imagined yourself pursuing?",
+    text: "Does anyone's journey inspire you, such as one of these people or someone else, or is there a profession you have always imagined yourself pursuing?",
     thanks: "Thank you for sharing that.",
-    parts: [{ key: "who", label: "Pick up to 2, or type a name or profession", max: 2, options: [
-      ...Object.entries(KINDS).map(([id, kind]) => opt(id, kind.label, [], { kind: id })),
-      none("nobody", "No one in particular"),
-    ] }],
+    parts: [
+      // The role-model cards (journey.mjs). Choosing someone is never evidence for a field.
+      { key: "people", label: "People on the cards (up to 3)", max: MAX_PERSONALITIES, options: [
+        ...PERSONALITIES.map((p) => opt(p.id, p.name, [], { figureId: p.figureId })),
+        none("dont_know", "I don't know these people"),
+      ] },
+      { key: "who", label: "Pick up to 2, or type a name or profession", max: 2, options: [
+        ...Object.entries(KINDS).map(([id, kind]) => opt(id, kind.label, [], { kind: id })),
+        none("nobody", "No one in particular"),
+      ] },
+    ],
   },
   {
     id: "Q07", topic: "work style and future life",
@@ -355,7 +363,11 @@ export function aspirationQuestion(aspirations) {
   const names = people.filter((a) => a.figureId).map(describe);
   const known = people.some((a) => a.type === "known_person");
   const target = !people.length ? "that work" : names.length === people.length ? names.join(" and ") : people.length > 1 ? "them" : "this person";
-  const offered = [...new Set(about.flatMap((a) => qualitiesFor(a.field ?? a.clusterId)))].slice(0, 8);
+  // For the people on the cards, the same seven reasons for everyone, so the choices never hint
+  // at a profession. For anyone else, reasons that mix their field with other strengths.
+  const carded = people.some((a) => PERSONALITIES.some((p) => p.figureId === a.figureId));
+  const offered = carded ? MOTIVATION_CARDS.map((m) => m.quality)
+    : [...new Set(about.flatMap((a) => qualitiesFor(a.field ?? a.clusterId)))].slice(0, 8);
   const unnamedProfession = !people.length && !aspirations.some((a) => a.clusterId);
 
   const parts = [{
@@ -376,7 +388,7 @@ export function aspirationQuestion(aspirations) {
   ] });
   return {
     id: "FU-ASPIRE", answersAs: "Q12", topic: "what inspires you", isFollowUp: true, thanks: "Thank you, that helps me understand.",
-    text: people.length ? `What inspires you most about ${target}, and would you like to do similar work one day?`
+    text: people.length ? `What inspires you most about ${target}, and would you like to do something similar one day?`
       : unnamedProfession ? "What kind of work have you imagined, and what draws you to it?" : "What draws you most to that work, and whose idea was it at first?",
     parts,
   };

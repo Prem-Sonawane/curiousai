@@ -22,11 +22,15 @@ function call(handler, body, { headers = {}, method = "POST", remote = "203.0.11
     handler(req, res);
   });
 }
-const verifyToken = async (token) => { if (token !== "good") throw new Error("bad token"); return { uid: "student-1" }; };
+// A phone-verified student whose session request an admin approved (lib/auth.mjs).
+const verifyToken = async (token) => { if (token !== "good") throw new Error("bad token"); return { uid: "student-1", phone: "+919999999999", provider: "phone" }; };
+const requestWith = (status) => async (path) => (path === "sessionRequests/student-1"
+  ? { state: "found", fields: { uid: { stringValue: "student-1" }, status: { stringValue: status } } } : { state: "missing" });
+const readDoc = requestWith("approved");
 const make = (reply, extra = {}) => {
   const logs = [];
   const client = fakeClient(reply);
-  return { client, logs, handler: createConversationHandler({ client, env: ENV, verifyToken, log: (r) => logs.push(r), ...extra }) };
+  return { client, logs, handler: createConversationHandler({ client, env: ENV, verifyToken, readDoc, log: (r) => logs.push(r), ...extra }) };
 };
 const phrase = (request = {}) => ({ action: "phrase", request: { question: { id: "Q02" }, facts: ["designing"], covered: [], studentAnswer: "I draw a lot", ...request } });
 const interpret = (answer, question = { id: "Q07" }) => ({ action: "interpret", request: { question, answer } });
@@ -71,7 +75,7 @@ test("the question is rebuilt from engine IDs: text sent by a browser is never u
 
 test("a missing key: no model call, and a plain 'not configured'", async () => {
   const client = fakeClient(PHRASE_OK);
-  const handler = createConversationHandler({ client: null, env: { ...ENV, GEMINI_API_KEY: "" }, verifyToken });
+  const handler = createConversationHandler({ client: null, env: { ...ENV, GEMINI_API_KEY: "" }, verifyToken, readDoc });
   const r = await call(handler, phrase());
   assert.deepEqual([r.status, r.body], [503, { error: "not_configured" }]);
   assert.equal(client.calls.length, 0);
@@ -114,7 +118,7 @@ test("sign-in: required everywhere except this computer with the local switch on
   const { handler } = make(PHRASE_OK);
   assert.equal((await call(handler, phrase(), { headers: { authorization: "" } })).status, 401);
   assert.equal((await call(handler, phrase(), { headers: { authorization: "Bearer forged" } })).status, 401);
-  const local = (env, where) => call(createConversationHandler({ client: fakeClient(PHRASE_OK), env: { ...ENV, ...env }, verifyToken }), phrase(), { headers: { authorization: "" }, ...where });
+  const local = (env, where) => call(createConversationHandler({ client: fakeClient(PHRASE_OK), env: { ...ENV, ...env }, verifyToken, readDoc }), phrase(), { headers: { authorization: "" }, ...where });
   const onThisComputer = { remote: "127.0.0.1", host: "localhost:8010" };
   assert.equal((await local({ CONVERSATION_LOCAL_NO_AUTH: "1", VERCEL_ENV: "development" }, onThisComputer)).status, 200);
   assert.equal((await local({ CONVERSATION_LOCAL_NO_AUTH: "1", VERCEL_ENV: undefined }, onThisComputer)).status, 200);
@@ -149,7 +153,7 @@ test("contact details are removed before the model sees anything, and logs hold 
 });
 
 test("the model is set on the server, and a bad name falls back to the default", async () => {
-  const pick = async (GEMINI_MODEL) => { const client = fakeClient(PHRASE_OK); await call(createConversationHandler({ client, env: { ...ENV, GEMINI_MODEL }, verifyToken }), phrase()); return client.calls[0].model; };
+  const pick = async (GEMINI_MODEL) => { const client = fakeClient(PHRASE_OK); await call(createConversationHandler({ client, env: { ...ENV, GEMINI_MODEL }, verifyToken, readDoc }), phrase()); return client.calls[0].model; };
   assert.equal(await pick("gemini-3.6-flash"), "gemini-3.6-flash");
   assert.equal(await pick("x; rm -rf /"), DEFAULT_MODEL);
   assert.equal(await pick(undefined), DEFAULT_MODEL);
@@ -180,4 +184,57 @@ test("discovery questions: never reworded, but their answers can be read", async
   for (const [question, status] of [[{ id: "DS-EXPERIMENT", clusterId: "business" }, 200], [{ id: "DS-SUBJECT", subject: "maths" }, 200], [{ id: "DS-SUBJECT", subject: "<b>" }, 400], [{ id: "DS-STREAM-WHY", stream: "MBA" }, 400]]) {
     assert.equal((await call(make(reading).handler, interpret("I would sell notebooks", question))).status, status, JSON.stringify(question));
   }
+});
+
+test("outlook: career IDs only, one checked reply per career, local text when the model fails, and shared caching", async () => {
+  const good = { overview: "Designs and tests software for apps and websites, usually in a team.", opportunities: ["Cloud engineer", "Security engineer", "Data engineer"],
+    india: "A large industry with work in many cities and company types.", international: "Teams often work across countries on shared products.",
+    industries: ["Technology", "Banking"], skills: ["Programming", "Teamwork", "Testing"], outlook: "A changing field where learning never stops and competition is real.",
+    whoMayEnjoy: "Students who enjoy logic and building things." };
+  const { handler, client, logs } = make((params) => {
+    const facts = JSON.parse(params.contents);
+    if (facts.careerId === "doctor") throw Object.assign(new Error("boom"), { status: 500 });
+    return { text: JSON.stringify({ ...good, india: facts.careerId === "lawyer" ? "Huge demand with 40% growth." : good.india }) };
+  });
+  const ask = (careerIds) => call(handler, { action: "outlook", request: { careerIds } });
+  const r = await ask(["software_engineer", "doctor", "lawyer"]);
+  assert.equal(r.status, 200);
+  const by = Object.fromEntries(r.body.outlook.map((o) => [o.careerId, o]));
+  assert.equal(by.software_engineer.source, "ai");
+  assert.equal(by.doctor.source, "local"); // the model failed: the checked local text is used
+  assert.equal(by.lawyer.source, "mixed"); // a refused claim was replaced by the local text for that field
+  assert.doesNotMatch(JSON.stringify(r.body), /40%|Huge demand|boom/);
+  // The model saw only fixed facts about the career, never anything about the student.
+  for (const call of client.calls) assert.deepEqual(Object.keys(JSON.parse(call.contents)).sort(), ["careerId", "day", "degrees", "description", "skills", "tasks", "title"]);
+  assert.equal(client.calls[0].config.temperature, 0.3);
+  // A second request for the same career is served from the cache: an outlook is about a career, not a student.
+  const before = client.calls.length;
+  await ask(["software_engineer"]);
+  assert.equal(client.calls.length, before);
+  assert.deepEqual(logs.at(-1).code, "ok");
+  // Only one to five known, distinct career IDs are accepted.
+  for (const bad of [[], ["astronaut"], ["doctor", "doctor"], ["a", "b", "c", "d", "e", "f"], "doctor", [{ id: "doctor" }]]) {
+    assert.equal((await call(handler, { action: "outlook", request: { careerIds: bad } })).status, 400, JSON.stringify(bad));
+  }
+});
+
+test("outlook: the same sign-in, size and rate rules as every other request", async () => {
+  const { handler } = make({});
+  assert.equal((await call(handler, { action: "outlook", request: { careerIds: ["doctor"] } }, { headers: { authorization: "" } })).status, 401);
+  const noKey = createConversationHandler({ client: null, env: { ...ENV, GEMINI_API_KEY: "" }, verifyToken, readDoc });
+  assert.equal((await call(noKey, { action: "outlook", request: { careerIds: ["doctor"] } })).status, 503);
+});
+
+test("approval: only an approved, phone-verified student reaches the model; the browser cannot claim it", async () => {
+  for (const [status, code] of [["pending", 403], ["rejected", 403], ["approved", 200]]) {
+    const client = fakeClient(PHRASE_OK);
+    const handler = createConversationHandler({ client, env: ENV, verifyToken, readDoc: requestWith(status) });
+    const r = await call(handler, { ...phrase(), approved: true, uid: "someone-else", status: "approved" });
+    assert.equal(r.status, code, status);
+    assert.equal(client.calls.length, status === "approved" ? 1 : 0, status);
+    if (code === 403) assert.deepEqual(r.body, { error: status === "pending" ? "approval_pending" : "not_approved" });
+  }
+  // An account that did not sign in by phone, such as an admin's email account, is not a student.
+  const email = createConversationHandler({ client: fakeClient(PHRASE_OK), env: ENV, readDoc, verifyToken: async () => ({ uid: "student-1", phone: null, provider: "password" }) });
+  assert.deepEqual((await call(email, phrase())).body, { error: "phone_sign_in_required" });
 });

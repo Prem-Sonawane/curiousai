@@ -255,3 +255,109 @@ test("deleting the allowlist entry removes access at once", async () => {
   await assertFails(admin.doc("completedSessions/report-1").get());
   await assertFails(admin.collection("sessionRequests").get());
 });
+
+// --- "Allow all students" (settings/access) ---
+
+const access = (allowAll, version, by = "admin") => ({ allowAll, updatedAt: now(), updatedBy: by, version });
+const setAccess = (allowAll) => env.withSecurityRulesDisabled((c) => c.firestore().doc("settings/access").set({ allowAll, updatedAt: new Date(), updatedBy: "admin", version: 1 }));
+const autoRequest = () => student.doc("sessionRequests/student").set(request("student", { autoAdmitted: true }));
+
+test("only an allowlisted admin can turn 'Allow all students' on or off, and the change is recorded", async () => {
+  for (const db of [student, outsider, anonymous]) await assertFails(db.doc("settings/access").set(access(true, 1, db === student ? "student" : "outsider")));
+  await assertSucceeds(admin.doc("settings/access").set(access(true, 1)));
+  await assertSucceeds(admin.doc("settings/access").set(access(false, 2)));
+  // Who and when must be true, and nothing else may be stored.
+  await assertFails(admin.doc("settings/access").set(access(true, 3, "someone-else")));
+  await assertFails(admin.doc("settings/access").set({ ...access(true, 3), updatedAt: new Date(0) }));
+  await assertFails(admin.doc("settings/access").set({ ...access(true, 3), approveEveryone: true }));
+  await assertFails(admin.doc("settings/access").set({ ...access("yes", 3) }));
+  await assertFails(admin.doc("settings/access").delete());
+  // The general settings rule cannot be used to get around these checks.
+  await assertSucceeds(admin.doc("settings/other").set({ any: 1 }));
+  await assertFails(admin.doc("settings/access").set({ allowAll: true }));
+});
+
+test("two admins changing the setting at the same time: the second, stale change is refused", async () => {
+  await assertSucceeds(admin.doc("settings/access").set(access(true, 1)));
+  // Both read version 1. The first saves version 2; the second also tries version 2.
+  await assertSucceeds(admin.doc("settings/access").set(access(false, 2)));
+  await assertFails(admin.doc("settings/access").set(access(true, 2)));
+  await assertFails(admin.doc("settings/access").set(access(true, 5))); // nor can it skip ahead
+  assert.equal((await admin.doc("settings/access").get()).data().allowAll, false);
+  // Inside a transaction, the second admin simply retries from the new version.
+  await admin.runTransaction(async (t) => {
+    const ref = admin.doc("settings/access");
+    const current = await t.get(ref);
+    t.set(ref, access(true, current.data().version + 1));
+  });
+  assert.equal((await admin.doc("settings/access").get()).data().version, 3);
+});
+
+test("any signed-in user can read the setting; nobody can list settings", async () => {
+  await setAccess(true);
+  await assertSucceeds(student.doc("settings/access").get());
+  await assertFails(anonymous.doc("settings/access").get());
+  await assertFails(student.collection("settings").get());
+  await assertFails(student.doc("settings/global").get());
+});
+
+test("allow all ON: a new student may mark their request as admitted; it stays pending", async () => {
+  await setAccess(true);
+  await assertSucceeds(autoRequest());
+  const saved = (await student.doc("sessionRequests/student").get()).data();
+  assert.equal(saved.status, "pending");
+  assert.equal(saved.autoAdmitted, true);
+});
+
+test("allow all OFF, or never set: the mark is refused, and a normal pending request still works", async () => {
+  await assertFails(autoRequest()); // no setting at all
+  await setAccess(false);
+  await assertFails(autoRequest());
+  await assertFails(student.doc("sessionRequests/student").set(request("student", { autoAdmitted: false })));
+  await assertFails(student.doc("sessionRequests/student").set(request("student", { autoAdmitted: "true" })));
+  await assertSucceeds(addOwnRequest());
+});
+
+test("the mark cannot be added, changed or removed later, by the student or an admin", async () => {
+  await setAccess(false);
+  await addOwnRequest();
+  await setAccess(true);
+  // Turning the setting on later does not admit a student who is already waiting.
+  await assertFails(student.doc("sessionRequests/student").update({ autoAdmitted: true }));
+  await assertFails(student.doc("sessionRequests/student").set(request("student", { autoAdmitted: true })));
+  await assertFails(admin.doc("sessionRequests/student").update({ autoAdmitted: true }));
+  // An admin's explicit decision still works on any request.
+  await assertSucceeds(admin.doc("sessionRequests/other").update({ status: "rejected", rejectionReason: "" }));
+});
+
+test("existing approvals and rejections are untouched when the setting changes", async () => {
+  await env.withSecurityRulesDisabled(async (c) => {
+    await c.firestore().doc("sessionRequests/approved1").set(request("approved1", { status: "approved" }));
+    await c.firestore().doc("sessionRequests/rejected1").set(request("rejected1", { status: "rejected" }));
+  });
+  await assertSucceeds(admin.doc("settings/access").set(access(true, 1)));
+  await assertSucceeds(admin.doc("settings/access").set(access(false, 2)));
+  const status = async (id) => (await admin.doc(`sessionRequests/${id}`).get()).data().status;
+  assert.deepEqual([await status("approved1"), await status("rejected1"), await status("other")], ["approved", "rejected", "pending"]);
+});
+
+test("the page's own createSessionRequest() marks the request only while the setting is on", async () => {
+  const script = readFileSync(new URL("../../public/script.js", import.meta.url), "utf8");
+  const source = script.match(/^async function createSessionRequest\(uid\) \{[\s\S]*?^\}/m)[0];
+  const submit = async () => {
+    const S = { name: "Student", age: "15", phone: PHONE, email: "student@example.invalid", city: "Test City" };
+    const problems = [];
+    const run = new Function("fbDb", "firebase", "S", "plain", "showWaitingScreen", "console", "alert", `return ${source}`)(
+      student, firebase, S, String, () => {}, { error: (...e) => problems.push(e.join(" ")) }, (m) => problems.push(m));
+    await run("student");
+    assert.deepEqual(problems, []);
+    return (await student.doc("sessionRequests/student").get()).data();
+  };
+  await setAccess(true);
+  const on = await submit();
+  assert.deepEqual([on.status, on.autoAdmitted], ["pending", true]);
+  await env.withSecurityRulesDisabled((c) => c.firestore().doc("sessionRequests/student").delete());
+  await setAccess(false);
+  const off = await submit();
+  assert.deepEqual([off.status, off.autoAdmitted], ["pending", undefined]);
+});

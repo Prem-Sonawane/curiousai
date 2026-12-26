@@ -42,6 +42,14 @@ test("page behaviour in Chrome: hostile values stay text, admin access is guarde
   for (const name of readdirSync(new URL("../../public/engine/", import.meta.url))) {
     files[`/engine/${name}`] = ["text/javascript", file(`../../public/engine/${name}`)];
   }
+  files["/visuals/manifest.mjs"] = ["text/javascript", file("../../public/visuals/manifest.mjs")];
+  // Pictures. A few are left out on purpose, so the page is also checked with pictures that fail to load.
+  for (const name of readdirSync(new URL("../../public/assets/cards/", import.meta.url)).filter((n) => !n.startsWith("field-ai"))) {
+    files[`/assets/cards/${name}`] = ["image/svg+xml", file(`../../public/assets/cards/${name}`)];
+  }
+  for (const name of readdirSync(new URL("../../public/assets/people/", import.meta.url)).filter((n) => !n.startsWith("satya"))) {
+    files[`/assets/people/${name}`] = ["image/jpeg", readFileSync(new URL(`../../public/assets/people/${name}`, import.meta.url))];
+  }
   let finish;
   const finished = new Promise((resolve) => { finish = resolve; });
   const server = createServer((req, res) => {

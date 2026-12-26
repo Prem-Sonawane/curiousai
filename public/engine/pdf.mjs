@@ -1,8 +1,8 @@
-// Writes the report as an A4 PDF on the student's own device: text plus vector charts,
+// Writes the report as an A4 PDF of exactly two pages on the student's own device: text plus vector charts,
 // with no outside library and no upload. The same report gives the same bytes, because the
 // file holds no date, author or ID.
 
-import { careerText } from "./report.mjs";
+import { alsoLine, cardText } from "./report.mjs";
 
 export const PDF_FILENAME = "curious-minds-career-report.pdf";
 
@@ -58,6 +58,18 @@ function wrap(text, style, width) {
     const longer = line ? `${line} ${word}` : word;
     if (widthOf(longer, style) <= width) line = longer;
     else { lines.push(line); line = word; }
+  }
+  return line ? [...lines, line] : lines;
+}
+
+// Like wrap(), with a shorter first line (after a bold label).
+function wrapFrom(text, style, firstWidth, width) {
+  const lines = [];
+  let line = "", room = firstWidth;
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const longer = line ? `${line} ${word}` : word;
+    if (widthOf(longer, style) <= room || !line) line = longer;
+    else { lines.push(line); line = word; room = width; }
   }
   return line ? [...lines, line] : lines;
 }
@@ -157,35 +169,60 @@ function writer(scale) {
     const h = s(size) * 1.75, w = widthOf(value, style) + s(size) * 1.5;
     return { h, w, draw: (x, top) => [roundRect(x, top, w, h, h / 2, fill, stroke), text(value, style, x + s(size) * 0.75, top - h / 2 - s(size) * 0.35)] };
   };
-  return { s, words, heading, headingRow, bullet, pill };
+  // "Label: text", with the label in bold and the text running on after it.
+  const labelled = (value, w, { size = 8.5 } = {}) => {
+    if (typeof value === "string") return words(value, { size }, w);
+    const label = `${value.label}:`, rest = value.text;
+    const bold = { font: "F2", size: s(size), color: INK }, plain = { font: "F1", size: s(size), color: INK };
+    const indent = widthOf(`${label} `, bold);
+    const lines = wrapFrom(rest, plain, w - indent, w);
+    const step = plain.size * LEADING;
+    return { h: lines.length * step, draw: (x, top) => [
+      text(label, bold, x, top - plain.size * 0.98),
+      ...lines.map((l, i) => text(l, plain, x + (i ? 0 : indent), top - i * step - plain.size * 0.98)),
+    ] };
+  };
+  return { s, words, heading, headingRow, bullet, pill, labelled };
 }
 
 // ---- Sections ----
 
-function verdictBox(v, { s, words, pill, bullet, heading }) {
-  const inner = CONTENT_WIDTH - 24, gap = 18;
+// ---- Page 1: overview, stream, evidence, aptitude ----
+
+// Two columns of "label: items" rows, so the overview takes little height.
+function overviewBox(p, { s, words, headingRow }) {
+  const w = CONTENT_WIDTH - 24, gap = 14, col = (w - gap) / 2, label = s(80);
+  const row = (g) => columns([[words(g.label, { bold: true, size: 8.3, color: SOFT }, label - 6), label], [words(g.items.map((x) => x.text).join(" · "), { size: 8.5 }, col - label), col - label]], 0);
+  const rows = pairs(p.groups.map(row)).map((cells) => columns(cells.map((c) => [c, col]), gap));
+  return panel(stack([headingRow(p.title, p.intro, w), stack(rows, 2)], 5), CONTENT_WIDTH, { pad: 10, fill: PALE, stroke: YELLOW });
+}
+
+function verdictBox(v, { s, words, pill, bullet }) {
+  const inner = CONTENT_WIDTH - 24, gap = 16;
   const left = inner * 0.5, right = inner - left - gap;
-  const badge = pill(v.badge, { size: 9.5, bold: true, fill: YELLOW, stroke: INK });
   const main = columns([
     [stack([
-      words(v.title, { size: 9.5, bold: true, color: SOFT }, left), space(3),
-      words(v.direction, { size: 18, bold: true }, left), space(5),
-      badge, space(5),
-      words(v.summary, { size: 10 }, left), space(4),
-      words(v.meaning, { size: 8.5, color: SOFT }, left), space(3),
+      words(v.title, { size: 9.5, bold: true, color: SOFT }, left), space(2),
+      words(v.direction, { size: 17, bold: true }, left), space(4),
+      pill(v.badge, { size: 9, bold: true, fill: YELLOW, stroke: INK }), space(4),
+      words(v.subjects, { size: 8.5, color: SOFT }, left), space(2),
+      words(v.meaning, { size: 8.5, color: SOFT }, left), space(2),
       words(v.preference, { size: 8.5 }, left),
+      v.also && space(2), words(v.also, { size: 8.5, bold: true }, left),
     ]), left],
-    [stack([words(v.reasonsTitle, { bold: true, size: 9.5 }, right), space(1), ...v.reasons.map((r) => bullet(r.text, right))], s(2)), right],
+    [stack([
+      words(v.reasonsTitle, { bold: true, size: 9.5 }, right), ...v.reasons.map((r) => bullet(r.text, right)),
+      ...(v.cautions.length ? [space(3), words(v.cautionsTitle, { bold: true, size: 9.5 }, right), ...v.cautions.map((r) => bullet(r.text, right))] : []),
+    ], s(1.5)), right],
   ], gap);
-  const listPanel = (title, list) => list.length && panel(stack([words(title, { bold: true, size: 9.5 }, inner - 18), ...list.map((r) => bullet(r.text, inner - 18))], 1), inner, { pad: 7, fill: WHITE });
-  return panel(stack([main, listPanel(v.cautionsTitle, v.cautions), listPanel(v.limitationsTitle, v.limitations)].filter(Boolean), 8), CONTENT_WIDTH, { pad: 12, fill: PALE, stroke: YELLOW });
+  return panel(main, CONTENT_WIDTH, { pad: 12, fill: PALE, stroke: YELLOW });
 }
 
 // Each question is one part of the bar, so a skipped question never looks like a wrong answer.
 function aptitudeBox(a, { s, words, heading }) {
   const width = CONTENT_WIDTH - 24, labelW = s(158), noteW = s(118), scoreW = s(60), barH = s(9);
   const barW = width - labelW - noteW - scoreW;
-  const bar = (row) => ({ h: s(16), draw: (x, top) => {
+  const bar = (row) => ({ h: s(14.5), draw: (x, top) => {
     const y = top - (s(13) - barH) / 2, w = barW / row.total - 2;
     return Array.from({ length: row.total }, (_, i) => part(x + i * (w + 2), y, w, barH, i < row.correct ? "correct" : i < row.attempted ? "wrong" : "open"));
   } });
@@ -205,7 +242,7 @@ function aptitudeBox(a, { s, words, heading }) {
 }
 
 function donut(chart, w, { s, words }) {
-  const r = s(35), thick = s(15);
+  const r = s(31), thick = s(13);
   const drawn = chart.rows.filter((row) => row.value > 0);
   const ring = { h: 2 * r + thick + 6, draw: (x, top) => {
     const cx = x + w / 2, cy = top - r - thick / 2 - 2;
@@ -226,7 +263,7 @@ function donut(chart, w, { s, words }) {
 }
 
 function radar(chart, w, { s }) {
-  const r = s(47), label = { font: "F1", size: s(8.5), color: INK };
+  const r = s(42), label = { font: "F1", size: s(8.5), color: INK };
   const count = chart.rows.length;
   return { h: 2 * r + s(38), draw: (x, top) => {
     const cx = x + w / 2, cy = top - r - s(19);
@@ -274,109 +311,86 @@ function chartsBox(charts, kit, extra) {
   return panels(boxes, w, gap, () => ({ pad: 9 }));
 }
 
-// ---- Page 2 and later ----
+// ---- Page 2: the five careers ----
 
 const pairs = (list) => list.reduce((rows, item, i) => { if (i % 2) rows.at(-1).push(item); else rows.push([item]); return rows; }, []);
 
-// One line per group: the label, then its items.
-function groupsBox(p, { s, words, headingRow }) {
-  const w = CONTENT_WIDTH - 24, label = s(140);
-  const rows = p.groups.map((g) => columns([[words(g.label, { bold: true, size: 8.5, color: SOFT }, label - 6), label], [words(g.items.map((x) => x.text).join(" · "), {}, w - label), w - label]], 0));
-  return panel(stack([headingRow(p.title, p.intro, w), stack(rows, 2.5)], 5), CONTENT_WIDTH, { pad: 10, ...(p.id === "overview" ? { fill: PALE, stroke: YELLOW } : {}) });
+// One career card: choice and area, the name, how it fits, then the outlook with bold labels.
+function careerCard(c, w, kit) {
+  const { s, words, labelled } = kit;
+  const [choiceArea, title, fit, overview, ...rest] = cardText(c);
+  return stack([
+    { h: s(11), draw: (x, top) => [roundRect(x, top - s(1.5), s(7), s(7), 2, areaColour(c.areaId)),
+      text(choiceArea, { font: "F1", size: s(8), color: SOFT }, x + s(11), top - s(8))] },
+    words(title, { bold: true, size: 12 }, w),
+    words(fit, { size: 8, bold: true, color: SOFT }, w), space(1),
+    words(overview, { size: 8.5 }, w), space(1),
+    ...rest.map((line) => labelled(line, w, { size: 8.3 })),
+  ], s(1.2));
 }
 
-function careersBox(c, kit) {
-  const { s, words, heading } = kit, gap = 9, w = (CONTENT_WIDTH - gap) / 2, inner = w - 22;
-  const tag = (career) => ({ h: s(11.5), draw: (x, top) => [roundRect(x, top - s(2), s(7), s(7), 2, areaColour(career.areaId)), text(career.area, { font: "F1", size: s(8.5), color: SOFT }, x + s(11), top - s(8.4))] });
-  const card = (career) => {
-    const lines = careerText(career); // area, title, status, then the rest, in the report's own order
-    return stack([tag(career), words(lines[1], { bold: true, size: 11 }, inner), words(lines[2], { bold: true, size: 8.5, color: SOFT }, inner),
-      ...lines.slice(3).map((l) => words(l, { size: 8.5 }, inner))], 1);
-  };
-  const label = s(170), rest = CONTENT_WIDTH - 24 - label;
-  const chosen = c.chosen.map((x) => columns([[words(`${x.place}. ${x.title}`, { bold: true }, label - 6), label], [words(x.statusLabel, { size: 8.5 }, rest), rest]], 0));
-  const explore = c.explore.map((x) => stack([words(x.title, { bold: true }, CONTENT_WIDTH - 24), words(x.statusLabel, { size: 8.5, color: SOFT }, CONTENT_WIDTH - 24), words(x.text, { size: 8.5 }, CONTENT_WIDTH - 24)], 0.5));
-  return [
-    panel(stack([heading(c.title), words(c.chosenTitle, { bold: true, size: 10 }), words(c.chosenIntro, { size: 8.5, color: SOFT }), ...chosen], 4), CONTENT_WIDTH, { pad: 10, fill: PALE, stroke: YELLOW }),
-    { ...stack([words(c.alignedTitle, { bold: true, size: 10.5 }), words(c.alignedIntro, { size: 8.5, color: SOFT })], 2), keepWithNext: true }, // never left alone at the foot of a page
-    ...pairs(c.aligned).map((row) => panels(row.map(card), w, gap, (i) => ({ pad: 7.5, accent: areaColour(row[i].areaId) }))),
-    c.explore.length && panel(stack([words(c.exploreTitle, { bold: true, size: 10 }), ...explore], 4), CONTENT_WIDTH, { pad: 10 }),
-  ].filter(Boolean);
-}
-function stepsBox(steps, kit) {
-  const { s, words, headingRow } = kit, gap = 16, w = (CONTENT_WIDTH - 24 - gap) / 2, indent = s(20);
-  const step = ({ title, text: body }, i) => {
-    const copy = stack([words(title, { bold: true }, w - indent), words(body, {}, w - indent)], 1);
-    return { h: copy.h, draw: (x, top) => [`${YELLOW} rg ${INK} RG 0.8 w ${circle(x + s(6.5), top - s(8), s(5), "B")}`, ...copy.draw(x + indent, top)] };
-  };
-  return panel(stack([headingRow(steps.title, steps.intro, CONTENT_WIDTH - 24),
-    ...pairs(steps.items.map(step)).map((row) => columns(row.map((b) => [b, w]), gap))], 5), CONTENT_WIDTH, { pad: 10 });
+function outlookBox(o, kit, disclaimer = "") {
+  const { words, heading, labelled } = kit, gap = 9, w = (CONTENT_WIDTH - gap) / 2, inner = w - 20;
+  const cells = o.cards.map((c) => careerCard(c, inner, kit));
+  // The sixth place: careers the engine found that the student did not choose, and the note on the outlook.
+  cells.push(stack([
+    ...(o.common.length ? [words(o.commonTitle, { bold: true, size: 10.5 }, inner), ...o.common.map((x) => kit.bullet(x.text, inner))] : []),
+    ...(o.also.length ? [words(o.alsoTitle, { bold: true, size: 10.5 }, inner), ...o.also.map((x) => labelled(alsoLine(x), inner, { size: 8.3 }))] : []),
+    words(o.note, { size: 8, color: SOFT }, inner),
+    words(disclaimer, { size: 8, color: SOFT }, inner),
+  ].filter(Boolean), 5));
+  const accent = (i) => (o.cards[i] ? { pad: 9, accent: areaColour(o.cards[i].areaId) } : { pad: 9, fill: CREAM });
+  const rows = pairs(cells).map((row, r) => panels(row, w, gap, (i) => accent(r * 2 + i)));
+  return stack([heading(o.title), words(o.intro, { size: 8.5, color: SOFT }), stack(rows, 7)], 4);
 }
 
-// ---- Fitting: sections flow from sheet to sheet. A section that does not fit moves to the next
-//      sheet whole, so nothing is ever cut off. ----
+// ---- Exactly two pages ----
 
-const SCALES = [1.06, 1.04, 1.02, 1, 0.98, 0.96, 0.94, 0.92, 0.9];
+// Each page uses the largest text that fits it. 0.9 is the smallest: body text stays above 7.4 points.
+const SCALES = [1.16, 1.12, 1.08, 1.04, 1.02, 1, 0.98, 0.96, 0.94, 0.92, 0.9];
 const ROOM = PAGE.height - PAGE.top - PAGE.bottom;
-const MIN_GAP = 9;
-export const MAX_PAGES = 6;
+const MIN_GAP = 6;
+export const PAGE_COUNT = 2;
+export const MAX_PAGES = PAGE_COUNT; // kept for older callers
 
 const masthead = (report, page, { words }) => columns([
   [stack([words(report.brand, { bold: true, size: 9, color: SOFT }, 290), words(report.title, { bold: true, size: 17 }, 290)], 0), 290],
-  [stack([space(12), words(report.intro, { size: 8.5, color: SOFT }, CONTENT_WIDTH - 290), words(page.title, { bold: true, size: 9 }, CONTENT_WIDTH - 290)], 1), CONTENT_WIDTH - 290]], 0);
+  [stack([space(10), words(report.intro, { size: 8.5, color: SOFT }, CONTENT_WIDTH - 290), words(page.title, { bold: true, size: 9 }, CONTENT_WIDTH - 290)], 1), CONTENT_WIDTH - 290]], 0);
 
-function sectionBoxes(section, kit) {
-  if (section.kind === "groups") return [groupsBox(section, kit)];
-  if (section.kind === "verdict") return [verdictBox(section, kit)];
-  if (section.kind === "charts") return [stack([kit.heading(section.title), chartsBox(section.charts, kit, 0)], 4)];
-  if (section.kind === "aptitude") return [aptitudeBox(section, kit)];
-  if (section.kind === "careers") return careersBox(section, kit);
-  if (section.kind === "steps") return [stepsBox(section, kit)];
-  throw new Error(`Unknown section kind: ${section.kind}`);
+function pageBoxes(report, kit) {
+  const [one, two] = report.pages;
+  const box = (section) => ({
+    groups: () => overviewBox(section, kit), verdict: () => verdictBox(section, kit),
+    charts: () => stack([kit.heading(section.title), chartsBox(section.charts, kit, 0)], 4),
+    aptitude: () => aptitudeBox(section, kit), outlook: () => outlookBox(section, kit, report.disclaimer),
+  }[section.kind] ?? (() => { throw new Error(`Unknown section kind: ${section.kind}`); }))();
+  return [
+    [masthead(report, one, kit), ...one.sections.map(box)],
+    // Page 2: the career cards alone. The disclaimer sits in the grid's sixth place, after the note.
+    [...(two.title ? [kit.words(two.title, { bold: true, size: 14 })] : []), ...two.sections.map(box)],
+  ];
 }
-
-// The whole report as one list of boxes, in reading order. A page title is kept with what follows it.
-function reportBoxes(report, kit) {
-  return report.pages.flatMap((page, i) => [
-    i === 0 ? masthead(report, page, kit) : { ...kit.words(page.title, { bold: true, size: 14 }), keepWithNext: true },
-    ...page.sections.flatMap((section) => sectionBoxes(section, kit)),
-    ...(i === report.pages.length - 1 ? [kit.words(report.disclaimer, { size: 8.5, color: SOFT })] : []),
-  ]);
-}
-
-// Puts boxes on sheets in order, moving a box that does not fit to the next sheet whole.
-function paginate(boxes) {
-  const sheets = [];
-  let sheet = [], used = 0;
-  boxes.forEach((box, i) => {
-    const next = box.keepWithNext ? boxes[i + 1] : null;
-    const need = box.h + (next ? MIN_GAP + next.h : 0) + (sheet.length ? MIN_GAP : 0);
-    if (used + need > ROOM && sheet.length) { sheets.push(sheet); sheet = []; used = 0; }
-    used += box.h + (sheet.length ? MIN_GAP : 0);
-    sheet.push(box);
-  });
-  if (sheet.length) sheets.push(sheet);
-  return sheets;
-}
+/** For layout checks only: the height of every box on each page, at a given scale. */
+export const pageHeights = (report, scale = 0.9) => ({ room: ROOM, pages: pageBoxes(report, writer(scale)).map((boxes) => boxes.map((b) => Math.round(b.h))) });
+const heightOf = (boxes) => boxes.reduce((sum, b) => sum + b.h, 0) + MIN_GAP * (boxes.length - 1);
 
 /**
- * Returns { scale, pages }: lists of drawing commands, one per sheet, using the fewest sheets and
- * then the largest text that keeps that number. If a section cannot fit on one sheet, or the report
- * needs more than MAX_PAGES, even at the smallest readable size, it throws, so nothing is cut off.
+ * Returns { scale, pages }: two lists of drawing commands. Page 1 holds sections 1 to 4, page 2
+ * section 5. The largest text that fits both pages is used. If it cannot fit even at the smallest
+ * readable size it throws, so nothing is ever cut off and there is never a third page: content
+ * lengths are controlled before this point (report.mjs and career-outlook.mjs).
  */
 export function layoutReport(report) {
-  const options = SCALES.map((scale) => {
-    const boxes = reportBoxes(report, writer(scale));
-    return boxes.some((b) => b.h > ROOM) ? null : { scale, sheets: paginate(boxes) };
-  }).filter((o) => o && o.sheets.length <= MAX_PAGES);
-  if (!options.length) throw Object.assign(new Error("The report does not fit"), { code: "TOO_LONG" });
-  const fewest = Math.min(...options.map((o) => o.sheets.length));
-  const { scale, sheets } = options.find((o) => o.sheets.length === fewest); // SCALES runs from largest to smallest
-  const pages = sheets.map((boxes) => [
-    rect(0, PAGE.height, PAGE.width, PAGE.height, CREAM), rect(0, PAGE.height, PAGE.width, 6, YELLOW),
-    ...stack(boxes, MIN_GAP).draw(PAGE.margin, PAGE.height - PAGE.top),
-  ]);
-  return { scale, pages };
+  if (report.pages.length !== PAGE_COUNT) throw Object.assign(new Error("The report must have two pages"), { code: "TOO_LONG" });
+  const scales = [0, 1].map((n) => SCALES.find((x) => heightOf(pageBoxes(report, writer(x))[n]) <= ROOM));
+  if (scales.some((x) => !x)) throw Object.assign(new Error("The report does not fit on two pages"), { code: "TOO_LONG" });
+  const pages = scales.map((x, n) => {
+    const boxes = pageBoxes(report, writer(x))[n];
+    // Spare room is shared out between the boxes, so a page never ends in a large empty band.
+    const gap = Math.min(18, MIN_GAP + (ROOM - heightOf(boxes)) / Math.max(1, boxes.length - 1));
+    return [rect(0, PAGE.height, PAGE.width, PAGE.height, CREAM), rect(0, PAGE.height, PAGE.width, 6, YELLOW), ...stack(boxes, gap).draw(PAGE.margin, PAGE.height - PAGE.top)];
+  });
+  return { scale: Math.min(...scales), scales, pages };
 }
 
 /** Returns the PDF file as bytes. */

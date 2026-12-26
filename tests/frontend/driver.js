@@ -137,52 +137,113 @@ async function run() {
     for (let i = 0; i < 200 && !test(); i++) await wait(10);
     check(test(), `timed out: ${what}`);
   };
-  // The conversation is open-ended: while a question waits for an answer, nothing can be tapped instead.
-  const noSuggestedAnswers = (where) => {
-    const offered = [...document.querySelectorAll("#sec-conversation button, #sec-conversation [role=button], #sec-conversation [data-option]")]
-      .filter((n) => n.closest("#chatOptions, #chatFeed") || n.dataset.option);
-    check(offered.length === 0 && !$("chatOptions").children.length, `${where}: suggested answers shown: ${offered.map((n) => n.textContent)}`);
+  // Every question shows its own card panel, built with textContent only, and can still be answered in words.
+  // Card steps show one panel of cards; open questions show none, only the text box. No step
+  // shows a separate "I'm not sure" chip next to the text box.
+  const OPEN = /^(Q05|Q07|Q10-.+|FU-CLARIFY-Q05|FU-CONTRA|FU-REASON|FU-GAP|DS-.+)$/;
+  const panelShown = (where) => {
+    const panels = document.querySelectorAll("#chatFeed .jr-panel");
+    if (OPEN.test(where)) check(panels.length === 0 && !journeyStep.panel, `${where}: answer chips shown for an open question`);
+    else if (where !== "FU-ASPIRE" || journeyStep.panel) check(panels.length === 1 && panels[0].querySelector(".jr-next") && !panels[0].querySelector(".jr-actions .jr-chip"), `${where}: no single answer panel`);
+    check($("chatTA").placeholder === "Tell us a little more in your own words..." && !$("chatTA").disabled, `${where}: the text box is not ready`);
+    check(![...document.querySelectorAll("#chatFeed .jr-panel img, #chatFeed .jr-intro img")].some((img) => /^(https?:|data:|javascript:|\/\/)/.test(img.getAttribute("src") ?? "")), `${where}: a picture is not local`);
   };
   const atQuestion = async (id) => {
-    await until(() => interview?.current()?.id === id && !interviewBusy, id);
-    noSuggestedAnswers(id);
+    await until(() => interview?.current()?.id === id && !interviewBusy && journeyStep?.question === interview.current(), id);
+    panelShown(id);
   };
   const say = async (text, nextId) => {
     $("chatTA").value = text; $("sendBtn").click();
     if (nextId) await atQuestion(nextId);
   };
+  const tap = (k) => {
+    const b = document.querySelector(`#chatFeed .jr-panel [data-k="${k}"]`);
+    check(b, `no card ${k}`);
+    b?.click();
+  };
+  const pressed = (k) => document.querySelector(`#chatFeed .jr-panel [data-k="${k}"]`)?.getAttribute("aria-pressed") === "true";
+  const continueTo = async (nextId) => { document.querySelector("#chatFeed .jr-panel .jr-next").click(); if (nextId) await atQuestion(nextId); };
+  const next = async (id) => { await until(() => !interviewBusy && interview.current()?.id !== id && journeyStep?.question === interview.current(), `after ${id}`); return interview.current()?.id; };
 
-  await record("interview: full test-student flow in typed chat, with no suggested answers", async () => {
+  await record("interview: full test-student flow, typed and tapped, through all six sections", async () => {
     await atQuestion("Q01");
     check(S.convMode === "chat" && visible("chatCompose") && !visible("chatMicZone"), "typed chat is not the default");
-    check($("convProgress").textContent === "Discovery conversation: 1 of about 15", "progress");
+    const steps = [...document.querySelectorAll("#convProgress .jr-step")];
+    check(steps.length === 6 && steps[0].getAttribute("aria-current") === "step" && $("convProgress").textContent.includes("Part 1 of 6: Discover · question 1 of about 17"), `progress: ${$("convProgress").textContent}`);
+    check(document.querySelectorAll("#chatFeed .jr-intro").length === 1 && feedText().includes("Discover: The person behind the student"), "section introduction");
     check(conversationAdapter.name === "mock", "test mode must use the mock adapter");
-    check(feedText().includes("Hi Test Student!") && feedText().includes("in your own words") && !feedText().includes('"Not sure yet"'), "greeting");
-
+    check(feedText().includes("Hi Test Student!") && feedText().includes("in your own words"), "greeting");
+    // Discover: 15 hobby cards, with pictures that keep their shape and never carry meaning.
+    check(document.querySelectorAll('#chatFeed .jr-panel button.jr-card[data-k^="hobby-"]').length === 16 && document.querySelector('#chatFeed .jr-panel button.jr-card[data-k="unsure"]'), "hobby cards, 'resting' and 'not sure yet'");
+    check([...document.querySelectorAll("#chatFeed .jr-panel .jr-art img")].every((img) => img.alt === "" && img.loading === "lazy"), "card pictures must be lazy and decorative");
+    // Choosing, the limit, and taking a choice back.
+    for (const k of ["hobby-coding", "hobby-music", "hobby-drawing", "hobby-writing", "hobby-dance"]) tap(k);
+    check(!pressed("hobby-dance") && document.querySelector("#chatFeed .jr-limit").textContent.includes("up to 4"), "hobby limit");
+    tap("hobby-coding"); tap("hobby-coding");
+    check(pressed("hobby-coding") && pressed("hobby-music"), "choose again");
+    tap("hobby-coding");
+    check(!pressed("hobby-coding") && document.activeElement?.dataset.k === "hobby-coding", "deselect, and focus stays on the card");
+    tap("hobby-rest");
+    check(pressed("hobby-rest") && !pressed("hobby-music"), "'resting' replaces the other choices");
+    tap("hobby-rest"); tap("hobby-drawing");
+    // Typed words and a tapped card go together.
     await say("I love drawing logos " + PAYLOADS.img, "Q02");
-    check(feedText().includes(PAYLOADS.img), "typed text not shown literally");
+    check(feedText().includes(PAYLOADS.img) && feedText().includes("Drawing and design"), "typed text and cards not shown literally");
     check(!JSON.stringify([S, interview.result()]).includes("logos"), "typed words were kept");
+    check(interview.result().profile.discovery.journey.hobbies.join() === "drawing", "hobby cards not recorded");
     // An empty message is not an answer, and nothing is sent.
     const feedBefore = feedText();
     await say("   ");
     await wait(20);
     check(interview.current().id === "Q02" && feedText() === feedBefore && $("chatTA").value === "   ", "an empty answer moved on");
     $("chatTA").value = "";
+    document.querySelector("#chatFeed .jr-panel .jr-next").click(); await wait(20);
+    check(interview.current().id === "Q02" && document.querySelector("#chatFeed .jr-limit").textContent.includes("Choose a card"), "continue with nothing chosen moved on");
 
-    await say("Maybe design some clothes, or make a short film. Not puzzles though.", "Q03");
-    check(feedText().includes("Not puzzles though."), "student's own words not shown");
-    await say("I enjoy art and music. Maths is not for me.", "Q04");
-    await say("Art is comfortable, maths takes a lot of effort", "Q05");
-    await say("I designed the posters for our school fest", "Q06");
-    await say("Make better posters and decorate the stall", "Q12");
+    tap("act-visual_design-try"); tap("act-stories_media-try"); tap("act-maths_puzzles-skip");
+    tap("act-maths_puzzles-try");
+    check(pressed("act-maths_puzzles-try") && !pressed("act-maths_puzzles-skip"), "a card is either tried or skipped");
+    tap("act-maths_puzzles-skip");
+    await continueTo("Q05");
+    check(interview.answers().at(-1).options.map((o) => `${o.part}.${o.id}`).join() === "try.visual_design,try.stories_media,skip.maths_puzzles", "taps not recorded as the answer key");
+    await say("I designed the posters for our school fest", "Q12");
 
-    // Role models: a name leads to "why", not to that person's job.
-    check(feedText().includes("whose professional journey inspires you"), "aspiration question");
+    // Get inspired: six people with real photographs, or initials when a photo is missing.
+    check(document.querySelectorAll("#chatFeed .jr-card--person").length === 6, "people cards");
+    check(document.querySelector('[data-k="person-ashneer_grover"] .jr-portrait__initials')?.textContent === "AG", "no licensed photo: initials");
+    await until(() => document.querySelector('[data-k="person-satya_nadella"] .jr-portrait__initials'), "a photo that fails to load shows initials");
+    check(document.querySelector('[data-k="person-sundar_pichai"] img')?.alt === "Photograph of Sundar Pichai" && feedText().includes("CC BY 4.0"), "photo and credit");
     await say("I admire Shah Rukh Khan", "FU-ASPIRE");
-    check(feedText().includes("What inspires you most about Shah Rukh Khan, and would you like to do similar work one day?"), "aspiration follow-up");
-    await say("How he built a business, but I want a different path", "Q07");
+    check(feedText().includes("What inspires you most about Shah Rukh Khan, and would you like to do something similar one day?"), "aspiration follow-up");
+    await say("How he built a business, but I want a different path", "JX-FIELDS");
+
+    // Imagine: what draws the student to a field is asked on the card itself.
+    check(document.querySelectorAll('#chatFeed button.jr-card[data-k^="field-"]').length === 25, "field cards");
+    tap("field-design"); tap("lens-design-creative"); tap("field-ai"); tap("lens-ai-creative");
+    check(document.querySelectorAll("#chatFeed .jr-detail").length === 2 && feedText().includes("People work on:"), "field details");
+    await until(() => document.querySelector('[data-k="field-ai"] .jr-art--missing'), "a picture that fails to load leaves a plain box");
+    await continueTo("Q06");
+    check(JSON.stringify(interview.result().profile.discovery.journey.fields.map((f) => [f.fieldId, f.lens])) === '[["design","creative"],["ai","creative"]]', "fields not recorded");
+
+    // Decide: the school stall (scored), then a challenge that connects with the fields chosen.
+    check(document.querySelector("#chatFeed .jr-scene img")?.alt.includes("school stall"), "scene picture");
+    await say("Make better posters and decorate the stall", "JX-SCENARIO");
+    const challenge = interview.current();
+    check(challenge.scenarioId === "animation", `challenge chosen: ${challenge.scenarioId}`);
+    tap("way-animation-story"); tap("why-animation-enjoy"); tap("second");
+    check(document.querySelectorAll("#chatFeed .jr-challenge").length === 2, "second challenge");
+    await continueTo("Q03");
+
+    // Explore
+    await say("I enjoy art and music. Maths is not for me.", "Q04");
+    tap("hard-ask");
+    await say("Art is comfortable, maths takes a lot of effort", "Q14");
+    check(document.querySelectorAll("#chatFeed .jr-card--two[aria-label]").length >= 5 && feedText().includes("PCMB") && feedText().includes("heavier workload"), "combination cards");
+    tap("combo-ARTS-explore"); tap("view-psychology");
+    await say("Maths is hard because of exams.", null);
+    // Envision
+    await atQuestion("Q07");
     check(feedText().includes("Imagine yourself at about 25"), "future self question");
-    // A thin picture of the future gets one follow-up about responsibility and impact.
     await say("Making things with my hands, in my own way", "DS-FUTURE");
     await say("I would run my own design studio and make clothes that help people feel confident", "Q08");
     await say("Creating something new and making my own decisions", "Q09");
@@ -192,34 +253,24 @@ async function run() {
     check(!JSON.stringify([S, interview.result()]).includes("want to die"), "distress text was kept");
 
     await say("Design, I am not sure yet");
-    await until(() => interview.current().id !== "Q09" && !interviewBusy, "after Q09");
-    noSuggestedAnswers(interview.current().id);
-    if (interview.current().id === "FU-REASON") await say("I enjoy the work itself");
-    // Stream plans and Class 11 subjects: asked in the engine's own words, with the usual subjects shown.
-    await atQuestion("Q13");
-    check(feedText().includes("Have you already thought about which stream you would like to choose after Class 10?"), "stream question");
-    await say("Arts, because I love design and art", "Q14");
-    const panel = document.querySelector("#chatFeed .combo-panel");
-    check(panel && panel.querySelectorAll(".combo").length === 4 && panel.textContent.includes("Accountancy") && panel.textContent.includes("Psychology")
-      && !panel.querySelector("button, [data-option], input"), "subject combinations panel");
-    await say("I would enjoy fine arts and psychology. Maths is hard because of exams.", null);
-    await atQuestion("Q10-CRE");
-    check(feedText().includes("what part of it do you enjoy most"), "open probe question");
+    let id = await next("Q09");
+    if (id === "FU-REASON") { await say("I enjoy the work itself"); id = await next("FU-REASON"); }
+    check(id?.startsWith("Q10"), `probe: ${id}`);
     await say("How it looks", null);
-    await until(() => !interviewBusy && interview.current()?.id !== "Q10-CRE", "after the probe");
-    if (interview.current().id === "DS-EXPERIMENT") {
-      check(feedText().includes("Let us try a quick activity"), "experiment wording");
-      await say("I would redesign the timetable so each class has a colour and a small icon", "DS-REFLECT");
-      await say("It was fun, I would do this again often", null);
-    }
-    await atQuestion("Q11");
-    await say("Not banking", null);
+    id = await next(id);
+    if (id === "DS-EXPERIMENT") { await say("I would redesign the timetable with a colour for each class", "DS-REFLECT"); await say("It was fun, I would do this again often", null); id = await next("DS-REFLECT"); }
+    check(id === "Q13" && feedText().includes("Have you already thought about which stream you would like to choose after Class 10?"), `stream question: ${id}`);
+    tap("want-ARTS"); tap("family-NONE");
+    await say("because I love design and art", "Q11");
+    check(!document.querySelector('#chatFeed .jr-panel [data-k^="condition-"]') && document.querySelector('#chatFeed .jr-panel [data-k="area-finance"]'), "Q11: area cards only, conditions in words");
+    await say("Not banking, and no blood please", null);
     await until(() => $("btnInterviewContinue"), "summary");
-    check(!$("chatOptions").querySelector("[data-option]"), "answer options at the summary");
+    check(!document.querySelector("#chatFeed .jr-panel"), "answer cards at the summary");
+    check(interview.askedIds().length <= 20 && document.querySelectorAll("#chatFeed .jr-intro").length === 6, `questions or sections: ${interview.askedIds()}`);
 
     const summary = document.querySelector(".interview-summary").textContent;
     check(summary.includes("Shah Rukh Khan: building a business; you want a different path"), `aspiration in the summary: ${summary}`);
-    check(summary.includes("designing") && summary.includes("What is still open") && summary.includes("not a result"), "summary");
+    check(summary.includes("designing") && summary.includes("Connections across the conversation") && summary.includes("What is still open") && summary.includes("not a result"), `summary: ${summary}`);
     check(!/PCM|PCB|stream|you should/i.test(summary), "summary recommends something");
     check($("sec-aptitude").classList.contains("hidden-section"), "aptitude opened before the student continued");
     check(S.careerProfile.interests.visual_design.value === 1 && S.ruledOut.clusterIds.join() === "finance", "profile not handed over");
@@ -227,31 +278,36 @@ async function run() {
     check(found.stream.want.join() === "ARTS" && found.stream.reasons.includes("own_interest"), `stream plans: ${JSON.stringify(found.stream)}`);
     check(found.subjects.psychology?.views.includes("like") && found.subjects.maths?.reasons.includes("exam_pressure"), `subjects: ${JSON.stringify(found.subjects)}`);
     check(found.future.independence === "own" && found.future.impact.includes("help_people"), `future self: ${JSON.stringify(found.future)}`);
-    check(!JSON.stringify(S.careerProfile.evidence).includes("Q13") && !JSON.stringify(S.careerProfile.evidence).includes("Q14"), "discovery answers became scoring evidence");
+    check(found.journey.combinations.ARTS === "explore" && found.journey.difficulty === "ask" && found.journey.scenarios.length === 1, `journey: ${JSON.stringify(found.journey)}`);
+    check(!JSON.stringify(S.careerProfile.evidence).includes("Q13") && !JSON.stringify(S.careerProfile.evidence).includes("Q14") && !JSON.stringify(S.careerProfile.evidence).includes("JX-"), "discovery answers became scoring evidence");
+    check(!/assets\/|\.svg|\.jpg/.test(JSON.stringify(S.careerProfile)), "a picture reached the profile");
     // Changing the answer about inspiration replaces it and leaves everything else alone.
     const scored = JSON.stringify(S.careerProfile.evidence);
     $("btnChangeInspiration").click(); await atQuestion("Q12");
     check(!document.querySelector(".interview-summary"), "old summary still shown");
-    await say("I want to be a chef", "FU-ASPIRE");
-    await say("The creativity, and it is my own idea", null);
+    tap("person-kiran_mazumdar_shaw");
+    await continueTo("FU-ASPIRE");
+    check(document.querySelectorAll('#chatFeed button.jr-card[data-k^="admire-"]').length === 7, "the seven reasons for the people on the cards");
+    tap("admire-overcoming"); tap("similar-no");
+    await continueTo(null);
     await until(() => $("btnInterviewContinue"), "summary after a change");
     const changedText = document.querySelector(".interview-summary").textContent;
-    check(changedText.includes("Chef: creativity") && !changedText.includes("Shah Rukh Khan") && JSON.stringify(S.careerProfile.evidence) === scored, "changed aspiration");
+    check(changedText.includes("Kiran Mazumdar-Shaw: overcoming difficulties") && !changedText.includes("Shah Rukh Khan") && JSON.stringify(S.careerProfile.evidence) === scored, `changed aspiration: ${changedText}`);
     $("btnInterviewContinue").click(); await wait(700);
     check(!$("sec-aptitude").classList.contains("hidden-section") && S.convDone, "activity did not start");
 
     // ---- The reasoning activity ----
     const section = $("sec-aptitude").textContent;
-    check(section.includes("Career Reasoning Activity") && section.includes("This is not an exam. There are no pass or fail results."), "activity heading");
+    check(section.includes("Career Reasoning Activity") && section.includes("Ten short questions. This is not an exam, and there are no pass or fail results."), "activity heading");
     check(!/aptitude test|time left|time limit/i.test($("app").textContent) && !document.querySelector("#timerValue"), "old test wording or timer remains");
-    check($("qbNum").textContent === "Question 1 of 24" && document.querySelectorAll(".q-opt").length === 4, "first question");
+    check($("qbNum").textContent === "Question 1 of 10" && document.querySelectorAll(".q-opt").length === 4, "first question");
     check($("aptPrev").disabled && $("aptNext").textContent === "Skip →", "first question buttons");
 
     const option = (id) => document.querySelector(`#qbOptions [data-option="${id}"]`);
     option("a").click();
     check(option("a").getAttribute("aria-pressed") === "true" && $("aptNext").textContent === "Next →", "choose");
     $("aptNext").click(); $("aptNext").click(); // skip question 2
-    check($("qbNum").textContent === "Question 3 of 24" && document.querySelectorAll(".apt-dot--skipped").length === 1, "skip");
+    check($("qbNum").textContent === "Question 3 of 10" && document.querySelectorAll(".apt-dot--skipped").length === 1, "skip");
     $("aptPrev").click(); $("aptPrev").click();
     check(option("a").classList.contains("selected"), "answer lost when going back");
     option("b").click();
@@ -259,22 +315,22 @@ async function run() {
     $("aptNext").click(); $("aptNext").click();
 
     let pictures = 0;
-    for (let n = 3; n <= 24; n++) {
-      check($("qbNum").textContent === `Question ${n} of 24`, `expected question ${n}`);
+    for (let n = 3; n <= 10; n++) {
+      check($("qbNum").textContent === `Question ${n} of 10`, `expected question ${n}`);
       pictures += document.querySelectorAll("#questionBlock .fig-grid").length;
       const id = activity.view().item.id;
       if (id.startsWith("SPA") || id.startsWith("QUA")) option("a").click();
-      if (n === 24) check($("aptNext").textContent === "Skip and finish", "last button");
+      if (n === 10) check($("aptNext").textContent === "Skip and finish", "last button");
       $("aptNext").click();
     }
-    check(pictures === 5, `pictures drawn: ${pictures}`);
+    check(pictures === 0, `pictures drawn: ${pictures}`); // the 10-question form has no picture question
 
     const feedback = $("aptFeedback").textContent;
     check(visible("aptFeedback") && !visible("questionBlock") && !visible("aptNav"), "feedback not shown");
     check(feedback.includes("does not decide anything") && $("btnExplore"), "feedback text");
     check(!/\d|PCM|PCB|stream|engineer|doctor/i.test(feedback), `feedback reveals too much: ${feedback}`);
     const { aptitude, interests } = S.careerProfile;
-    check(aptitude.status === "complete" && aptitude.domains.quantitative.attempted === 4 && aptitude.domains.logical.confidence === "limited", "results not in the profile");
+    check(aptitude.status === "complete" && aptitude.formVersion === "form-2-draft" && aptitude.domains.quantitative.attempted === 2 && aptitude.domains.logical.confidence === "limited", `results not in the profile: ${JSON.stringify(aptitude.domains)}`);
     check(interests.visual_design.value === 1, "interview evidence lost");
     await wait(700);
     check($("sec-professions").classList.contains("hidden-section") && !$("exploreGrid").children.length, "cards appeared before the student asked");
@@ -376,19 +432,23 @@ async function run() {
 
     // ---- Report and PDF ----
     const reportShown = () => $("sec-report").classList.contains("visible-section");
+    // The report is built once the career outlook is ready (here, the local text: the test student uses no server).
+    const reportReady = () => until(() => careerReport && visible("reportActions"), "report ready");
+    await reportReady();
     // Text of the report in reading order, one entry per element that holds text itself. Icons are decoration.
     const shownText = () => [...$("reportBody").querySelectorAll("*")].filter((n) => !n.children.length && n.textContent && !n.closest("[aria-hidden]")).map((n) => n.textContent);
     const expected = () => interviewEngine.reportText(careerReport);
     const inReport = (selector) => [...$("reportBody").querySelectorAll(selector)];
     check(reportShown() && visible("reportActions"), "report not shown");
-    check(inReport(".report-sheet").length === 3, "three sheets");
-    check(inReport("h4").map((n) => n.textContent).join("|") === ["1. Student overview", "2. Your recommended stream", "3. Why this stream?", "4. Subject combination",
-      "Your evidence at a glance", "Interest Profile", "Reasoning Profile", "Stream Comparison", "Aptitude performance", "5. Career cards",
-      "6. Career exploration insights", "7. Degree and eligibility roadmap", "8. Skills development", "9. Alternative possibilities", "10. Next steps"].join("|"), `report sections: ${inReport("h4").map((n) => n.textContent)}`);
+    check(inReport(".report-sheet").length === 2, "two sheets, like the two PDF pages");
+    check(inReport("h4").map((n) => n.textContent).join("|") === ["1. Student overview", "2. Your recommended stream", "3. Your evidence at a glance",
+      "Interest Profile", "Reasoning Profile", "Stream Comparison", "4. Aptitude performance", "5. Career cards selected: your future opportunities"].join("|"), `report sections: ${inReport("h4").map((n) => n.textContent)}`);
     // A design student: exactly one stream, Arts / Humanities, with its confidence.
+    check(inReport(".report-sheet")[0].querySelectorAll("figure.chart").length === 3 && inReport(".report-sheet")[1].querySelectorAll(".report-outlook-card").length === 5, "page 1 has the three graphs, page 2 the five careers");
     check(inReport(".verdict-direction").length === 1 && inReport(".verdict-direction")[0].textContent === "Arts / Humanities" && /CONFIDENCE/.test(inReport(".verdict-badge")[0].textContent), "verdict");
     check(inReport("[data-reason]").length > 8 && inReport("[data-reason]").every((n) => /^[a-z]+(:|$)/.test(n.dataset.reason)), "reason IDs");
-    check(shownText().join("|") === expected().join("|"), "the page and the report data differ");
+    const firstDiff = shownText().findIndex((t, i) => t !== expected()[i]);
+    check(shownText().join("|") === expected().join("|"), `the page and the report data differ at ${firstDiff}: "${shownText()[firstDiff]}" vs "${expected()[firstDiff]}"`);
 
     // Each drawing matches the report data.
     const part = (id) => careerReport.pages.flatMap((p) => p.sections).find((x) => x.id === id);
@@ -405,9 +465,9 @@ async function run() {
     check(values("reasoning", ".radar-dot").join() === radar.rows.filter((r) => r.value !== null).map((r) => r.value).join() && inReport(".radar-used").length === 2 && inReport(".radar-label").length === 6, "radar values");
     check(values("directions", "li").join() === directions.rows.map((r) => r.value).join() && inReport(".bar-fill--lead").length === 1, "direction values");
     const careersPart = part("careers");
-    check(inReport(".report-chosen-list strong").map((n) => n.textContent).join() === picks.map((i, n) => `${n + 1}. ${titles[i]}`).join(), "the student's own five, in order");
-    check(inReport(".report-career").length === careersPart.aligned.length && careersPart.aligned.length >= 1 && careersPart.aligned.length <= 5, "the engine's own careers");
-    check(careersPart.aligned.some((c) => c.title.startsWith("Designer")), `a design student's aligned careers: ${careersPart.aligned.map((c) => c.title)}`);
+    check(inReport(".report-outlook-card h5").map((n) => n.textContent).join() === picks.map((i) => titles[i]).join(), "the student's own five, in order");
+    check(careersPart.cards.every((c) => c.overview && c.opportunities.length && c.india && c.skills.length && c.outlook), "every career has its outlook");
+    check(careersPart.also.every((x) => !careersPart.cards.some((c) => c.id === x.id)), "the engine's finds are kept apart from the student's five");
     const page = $("reportBody").textContent;
     check(!/Test Student|Test City|0000000000|example\.invalid|I love drawing|want to die|coaching|admission/i.test(page), "report shows something it must not");
 
@@ -441,9 +501,9 @@ async function run() {
     check(files.length === 2 && files[0].name === "curious-minds-career-report.pdf" && files[0].href.startsWith("blob:") && files[0].blob.type === "application/pdf", "PDF file");
     check(pdfs[0].join() === pdfs[1].join(), "two downloads differ");
     const sheets = new TextDecoder("latin1").decode(pdfs[0]).match(/\/Type \/Page\b/g).length;
-    check(sheets >= 3 && sheets <= interviewEngine.MAX_PAGES, `the download has ${sheets} pages`);
+    check(sheets === 2, `the download has ${sheets} pages`);
     const squash = (list) => list.join(" ").replace(/\s+/g, " ").trim();
-    check(squash(pdfStrings(pdfs[0]).filter((t) => t !== "•" && !/^Page \d+ of \d+$/.test(t))).replace(/ · /g, " ") === squash(shownText()), "the PDF does not match the page");
+    check(squash(pdfStrings(pdfs[0]).filter((t) => t !== "•" && !/^Page \d+ of \d+$/.test(t))).replace(/ · /g, " ") === squash(shownText()).replace(/ · /g, " "), "the PDF does not match the page");
     check(document.querySelectorAll("*").length === elementsBefore && $("reportStatus").textContent.includes("has not been sent anywhere"), "PDF leftovers or message");
     const makePdf = interviewEngine.createReportPdf;
     interviewEngine.createReportPdf = () => { throw new Error("broken"); };
@@ -454,13 +514,14 @@ async function run() {
     // ---- Changing choices, and recovery from missing data ----
     $("exploreDone").querySelector("button").click();
     check(visible("exploreChoose") && ranked().length === 5 && !reportShown(), "choices lost, or report still shown, when going back");
-    press(0, "down"); $("btnRankContinue").click();
-    check(inReport(".report-chosen-list strong").map((n) => n.textContent).slice(0, 2).join() === `1. ${titles[picks[1]]},2. ${titles[picks[0]]}`, "report did not follow the new order");
+    press(0, "down"); careerReport = null; $("btnRankContinue").click(); await reportReady();
+    check(inReport(".report-outlook-card h5").map((n) => n.textContent).slice(0, 2).join() === `${titles[picks[1]]},${titles[picks[0]]}`, "report did not follow the new order");
     const savedProfile = S.careerProfile;
-    S.careerProfile = null; showReport();
+    S.careerProfile = null; await showReport();
     check($("reportBody").textContent.includes("could not prepare your report") && !visible("reportActions"), "missing data should show a message");
     S.careerProfile = savedProfile;
     [...$("reportBody").querySelectorAll("button")].find((b) => b.textContent === "Try again").click();
+    await reportReady();
     check(shownText().length > 40 && visible("reportActions"), "retry after missing data");
     changeChoices();
 
@@ -517,7 +578,7 @@ async function run() {
     await say("Main roz cricket khelta hoon", "Q02");
     check(calls.length === 1 && calls[0].question.id === "Q01" && interview.transcript().at(-1).readBy === "ai", "AI reading not used");
     check(interview.result().profile.interests.sport_movement?.value === 0.5, "AI evidence not recorded");
-    await say("I would try painting", "Q03");
+    await say("I would try painting", "Q05");
     check(calls.length === 2 && interview.transcript().at(-1).readBy === "rules" && interview.result().profile.interests.visual_design?.value > 0, "rules did not take over");
     const mine = [...document.querySelectorAll("#chatFeed .msg-user")].map((n) => n.textContent);
     check(mine.join("|") === "Main roz cricket khelta hoon|I would try painting" && interview.answers().length === 2, `answers shown or kept twice: ${mine}`);
@@ -542,8 +603,60 @@ async function run() {
     $("btnVerifyOTP").click();
     await wait(20);
     check(!$("waitingScreen").classList.contains("hidden"), "waiting screen not shown");
-    check(ops.join() === "sendOTP,get sessionRequests/u1,set sessionRequests/u1", `request flow: ${ops}`);
+    check(ops.join() === "sendOTP,get sessionRequests/u1,get settings/access,set sessionRequests/u1", `request flow: ${ops}`);
+    check(!("autoAdmitted" in written.at(-1)[1]) && written.at(-1)[1].status === "pending", "allow-all off: the student waits");
     check($("waitDetails").textContent.includes(PAYLOADS.img) && $("waitDetails").textContent.includes(PAYLOADS.breakout), "waiting details");
+    $("waitingScreen").classList.add("hidden");
+  });
+
+  await record("OTP: clear messages for every failure, never Firebase's own text, and the reCAPTCHA notice", async () => {
+    const notices = [...document.querySelectorAll(".recaptcha-notice")];
+    check(notices.length === 2 && notices.every((n) => n.querySelector('a[href="https://policies.google.com/privacy"]') && n.querySelector('a[href="https://policies.google.com/terms"]') && n.textContent.includes("protected by reCAPTCHA")), "reCAPTCHA notice with Google's links");
+    check($("recaptcha-container") && getComputedStyle($("recaptcha-container")).display !== "none", "the reCAPTCHA container must not be hidden");
+    const auth = firebase.auth();
+    const realSend = auth.signInWithPhoneNumber;
+    const raw = "Firebase: Error (auth/xyz). internal-detail-123";
+    const sendCases = {
+      "auth/invalid-phone-number": "does not look right", "auth/too-many-requests": "Too many attempts", "auth/quota-exceeded": "cannot send more OTPs",
+      "auth/network-request-failed": "internet connection", "auth/captcha-check-failed": "confirm this browser", "auth/invalid-app-credential": "confirm this browser",
+      "auth/something-new": "could not send the OTP",
+    };
+    for (const [code, words] of Object.entries(sendCases)) {
+      auth.signInWithPhoneNumber = async () => { throw Object.assign(new Error(raw), { code }); };
+      await sendOTP("9999999999");
+      check($("obErr").textContent.includes(words) && !$("obErr").textContent.includes("internal-detail") && !$("obErr").textContent.includes("auth/"), `send ${code}: ${$("obErr").textContent}`);
+    }
+    const verifyCases = {
+      "auth/invalid-verification-code": "not correct", "auth/code-expired": "has expired", "auth/session-expired": "has expired",
+      "auth/too-many-requests": "Too many attempts", "auth/network-request-failed": "internet connection", "auth/odd": "could not check the OTP",
+    };
+    for (const [code, words] of Object.entries(verifyCases)) {
+      fbConfirmationResult = { confirm: async () => { throw Object.assign(new Error(raw), { code }); } };
+      $("otpInput").value = "123456";
+      await verifyOTP();
+      check($("otpErr").textContent.includes(words) && !$("otpErr").textContent.includes("internal-detail") && !$("otpErr").textContent.includes("Firebase"), `verify ${code}: ${$("otpErr").textContent}`);
+    }
+    fbConfirmationResult = null; $("otpInput").value = "123456";
+    await verifyOTP();
+    check($("otpErr").textContent.includes("request a new OTP"), "no code requested");
+    auth.signInWithPhoneNumber = realSend;
+    $("obErr").textContent = ""; $("otpErr").textContent = ""; $("otpScreen").classList.add("hidden");
+  });
+
+  await record("allow all ON: a new student is admitted and still recorded as pending; a race falls back to waiting", async () => {
+    const submit = async () => { ops.length = 0; written.length = 0; docs.sessionRequests = []; await createSessionRequest("u7"); return written.map(([p, d]) => [p, d.status, d.autoAdmitted]); };
+    docs.settings = [{ id: "access", data: { allowAll: true, version: 4 } }];
+    check(JSON.stringify(await submit()) === JSON.stringify([["sessionRequests/u7", "pending", true]]), `admitted: ${JSON.stringify(written)}`);
+    // The setting was turned off a moment ago: Firestore refuses the mark, so the student waits.
+    globalThis.writeError = Object.assign(new Error("denied"), { code: "permission-denied", once: true });
+    check(JSON.stringify(await submit()) === JSON.stringify([["sessionRequests/u7", "pending", null]]), `race: ${JSON.stringify(written)}`);
+    // The setting cannot be read: the student waits.
+    globalThis.readError = Object.assign(new Error("offline"), { code: "unavailable" });
+    docs.sessionRequests = []; ops.length = 0; written.length = 0;
+    await createSessionRequest("u8").catch(() => {});
+    globalThis.readError = null;
+    check(!written.some(([, d]) => d.autoAdmitted), "unreadable setting must not admit");
+    docs.settings = []; docs.sessionRequests = [];
     $("waitingScreen").classList.add("hidden");
   });
 
@@ -583,9 +696,11 @@ async function run() {
     await until(() => visible("voiceHint"), "transcript for review");
   };
   VOICE.start = (done) => { VOICE._stt(new Blob(["sound"]), "audio/webm").then(done); return true; };
-  globalThis.fetch = async (url) => {
+  const speechBodies = [];
+  globalThis.fetch = async (url, options = {}) => {
     networkLog.push(String(url));
-    return new Response(JSON.stringify({ results: [{ alternatives: [{ transcript: heard }] }] }));
+    if (url === "/api/stt") speechBodies.push(JSON.parse(options.body));
+    return new Response(JSON.stringify({ transcript: heard }));
   };
 
   await surface("chat: voice transcript, sent after review", async (v) => {
@@ -618,6 +733,8 @@ async function run() {
     // Speech goes only to /api/stt. The AI conversation endpoint is the only other request.
     const speech = networkLog.filter((url) => url === "/api/stt");
     check(speech.length === 3 && networkLog.every((url) => ["/api/stt", "/api/conversation"].includes(url)), `requests: ${networkLog}`);
+    // Only the recording and its format: the server chooses the language, model and settings.
+    check(speechBodies.length >= 3 && speechBodies.every((b) => Object.keys(b).sort().join() === "audio,encoding" && b.encoding === "WEBM_OPUS"), `speech request: ${JSON.stringify(speechBodies[0])}`);
     check(!/craw|logos|second/.test(JSON.stringify([S, interview.result()])), "spoken words were kept");
   });
   async function speakAnswer2() {
@@ -677,21 +794,18 @@ async function run() {
     const groups = { kind: "groups", id: "g", title: v, intro: v, groups: [{ label: v, items }] };
     const row = { id: v, label: v, valueText: v, value: 0.5 };
     const chart = (kind) => ({ id: "x", kind, title: v, about: v, reading: v, rows: [row, { ...row, lead: true }, row] });
-    const career = { id: v, title: v, area: v, areaId: v, summary: v, statusLabel: v, reasons: items, mismatches: items, interests: [v], tasks: [v], degrees: [v], streams: v, subjects: [v], skills: [v] };
+    const card = { id: v, title: v, area: v, areaId: v, choice: v, fit: v, overview: v, opportunities: [v, v], india: v, international: v, industries: [v], skills: [v], outlook: v, whoMayEnjoy: v };
     const hostile = { brand: v, title: v, intro: v, disclaimer: v, pages: [
       { title: v, sections: [groups,
-        { kind: "verdict", id: "verdict", title: v, confidence: "low", direction: v, badge: v, summary: v, meaning: v, preference: v,
-          reasonsTitle: v, reasons: items, cautionsTitle: v, cautions: items, limitationsTitle: v, limitations: items }] },
-      { title: v, sections: [
+        { kind: "verdict", id: "verdict", title: v, confidence: "low", direction: v, badge: v, subjects: v, meaning: v, preference: v, also: v,
+          reasonsTitle: v, reasons: items, cautionsTitle: v, cautions: items },
         { kind: "charts", id: "charts", title: v, charts: [chart("donut"), chart("radar"), chart("bars")] },
-        { kind: "aptitude", id: "aptitude", title: v, legend: [v, v, v], rows: [{ ...row, note: v, state: "read", correct: 1, attempted: 2, total: 4 }], note: v },
-        { kind: "careers", id: "careers", title: v, chosenTitle: v, chosenIntro: v, chosen: [{ id: v, place: 1, title: v, areaId: v, statusLabel: v }],
-          alignedTitle: v, alignedIntro: v, aligned: [career], exploreTitle: v, explore: [{ id: v, title: v, statusLabel: v, text: v }] }] },
-      { title: v, sections: [{ kind: "steps", id: "steps", title: v, intro: v, items: [{ title: v, text: v }] }] }] };
+        { kind: "aptitude", id: "aptitude", title: v, legend: [v, v, v], rows: [{ ...row, note: v, state: "read", correct: 1, attempted: 2, total: 4 }], note: v }] },
+      { title: v, sections: [{ kind: "outlook", id: "careers", title: v, intro: v, cards: [card], commonTitle: v, common: items, alsoTitle: v, also: [{ id: v, title: v, text: v }], note: v }] }] };
     $("reportBody").replaceChildren(...reportNodes(hostile));
     return $("reportBody");
-    // Every field reportText() lists (86), less the three radar rows, which never show a value.
-  }, { times: 86 - 3 });
+    // Every field reportText() lists (78), less the three radar rows, which never show a value.
+  }, { times: 78 - 3 });
 
   // Older stored reports, which admins can still open.
   const showStored = (stream) => (v) => {
@@ -755,8 +869,38 @@ async function run() {
   await record("admin: allowlisted account opens the dashboard", async () => {
     await login("boss");
     check(visible("adminDashboard") && !visible("adminModal") && !noStudentData(), "dashboard did not open");
-    check(!ops.some((o) => o.includes("settings")), "settings were read");
+    check(!ops.some((o) => o.includes("settings/global")) && ops.includes("watch settings/access"), `settings: ${ops}`);
   });
+  await record("admin: 'Allow all students' is read live, saved with a new version, and a failed save changes nothing", async () => {
+    const toggle = $("allowAllToggle");
+    check(!toggle.disabled && !toggle.checked && $("allowAllState").textContent.startsWith("Off"), `initial: ${$("allowAllState").textContent}`);
+    // Another admin turned it on: the switch follows without a reload.
+    docs.settings = [{ id: "access", data: { allowAll: true, version: 6, updatedBy: "other-admin" } }];
+    fbDb.collection("settings").doc("access").set(docs.settings[0].data); written.length = 0;
+    check(toggle.checked && $("allowAllState").textContent.startsWith("On"), "live update");
+    // Turning it off: confirmed, saved in a transaction with the next version and who did it.
+    toggle.checked = false; toggle.dispatchEvent(new Event("change")); await wait(10);
+    const [path, saved] = written.at(-1);
+    check(path === "settings/access" && saved.allowAll === false && saved.version === 7 && saved.updatedBy === "boss" && Object.keys(saved).sort().join() === "allowAll,updatedAt,updatedBy,version", `saved: ${JSON.stringify(saved)}`);
+    check(!toggle.checked && $("allowAllState").textContent.startsWith("Off"), "after save");
+    // A refused save (for example a stale version from a second admin) shows a message and keeps the real value.
+    globalThis.writeError = Object.assign(new Error("denied"), { code: "permission-denied", once: true });
+    toggle.checked = true; toggle.dispatchEvent(new Event("change")); await wait(10);
+    check(!toggle.checked && $("allowAllState").textContent.includes("Nothing was changed"), `failed save: ${$("allowAllState").textContent}`);
+    // Cancelling the confirmation changes nothing.
+    const confirmed = globalThis.confirm; globalThis.confirm = () => false; written.length = 0;
+    toggle.checked = true; toggle.dispatchEvent(new Event("change")); await wait(10);
+    check(!toggle.checked && written.length === 0, "cancel");
+    globalThis.confirm = confirmed;
+    // An auto-admitted request is marked for the admin, and still has approve and reject buttons.
+    docs.sessionRequests = [{ id: "r3", data: { ...request("Auto", "pending"), autoAdmitted: true } }];
+    renderAdminDashboard();
+    const card = [...document.querySelectorAll(".adm-req-card")].find((c) => c.textContent.includes("Auto"));
+    check(card?.textContent.includes("Admitted automatically") && card.querySelector(".adm-req-approve") && card.querySelector(".adm-req-reject"), "auto-admitted card");
+    docs.settings = []; docs.sessionRequests = [{ id: "r1", data: request("Private", "pending") }, { id: "r2", data: request("Private", "approved") }];
+    renderAdminDashboard();
+  });
+
   await record("admin: sign-out closes the dashboard and clears student data", async () => {
     $("btnAdminLogout").click(); await wait(5);
     blocked("logout");

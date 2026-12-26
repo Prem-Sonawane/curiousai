@@ -12,7 +12,8 @@ Nothing in this repository deploys rules automatically. `firebase.json` is for l
 |---|---|---|---|
 | `sessionRequests/{uid}` | Create their own once, as pending, with the phone number they verified. Read their own | Read, list, approve, reject, delete. Cannot change the owner or the student's details | Nothing |
 | `completedSessions` | Nothing | Read, list, delete. **Cannot create or edit** | Nothing |
-| `settings` | Nothing | Read and write | Nothing |
+| `settings/access` ("Allow all students") | Read only | Read, and change it with a recorded new version (`allowAll`, `updatedAt`, `updatedBy`, `version`). Cannot delete it | Nothing |
+| Other `settings` documents | Nothing | Read and write | Nothing |
 | `admins/{uid}` | Check only whether their own entry exists | Same | Nothing |
 | Everything else | Nothing | Nothing | Nothing |
 
@@ -22,7 +23,7 @@ A person is an admin if, and only if, a document exists at `admins/{their UID}`.
 
 | Situation | Before | After |
 |---|---|---|
-| Auto-approve | Could let students straight in | Removed. **An admin must approve every new student**, so someone needs to be watching the dashboard |
+| Auto-approve | Could let students straight in, by having their own browser write "approved" | Replaced by **Allow all students** (admin dashboard switch, stored in `settings/access`). While it is on, a new student's request is still "pending" but marked `autoAdmitted`, which the rules accept only while the switch is on, and the server lets them in. Turning it on or off never changes an existing request. While it is off, an admin must approve every new student |
 | Approved student signs in again | Sent a new request each time | Goes straight in, with the details first approved. To make them ask again, delete their record |
 | Rejected student tries again | Could resubmit | Sees the rejection again until an admin deletes the record. They should then reload the page |
 | Two students sharing one phone number | The second replaced the first | The second gets the first student's record. Delete it before the second signs in |

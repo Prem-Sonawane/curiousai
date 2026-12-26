@@ -116,7 +116,8 @@ test("doubt about Science is not a rejection of Science", () => {
 });
 
 test("a change of plan during the chat is kept as history", () => {
-  const r = run({ Q13: type("I want PCM because I like maths"), Q14: type("Actually I want to take commerce now, accountancy sounds interesting") });
+  // Q14 comes before Q09 in the journey, so the first plan is said in Q14 and the change in Q09.
+  const r = run({ Q14: type("I want PCM because I like maths"), Q09: type("Actually I want to take commerce now, accountancy sounds interesting") });
   assert.deepEqual(d(r).stream.want, ["COMMERCE"]);
   assert.deepEqual(d(r).stream.history.map((h) => [h.from, h.to]), [["PCM", "COMMERCE"]]);
 });

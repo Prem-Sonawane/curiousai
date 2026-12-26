@@ -81,7 +81,30 @@ The page still loads the Firebase SDK and other assets from the internet.
 
 Gemini refuses a request deadline under 10 seconds, so the server sends none and cancels slow calls itself.
 
+The same endpoint writes the career outlook on page 2 of the report (action `outlook`, career IDs only). Replies are checked by `public/engine/career-outlook.mjs`, and the local text is used whenever Gemini is slow or wrong. See `REPORT_TWO_PAGE_UPDATE.md`.
+
 Never bring back the deleted `api/gemini.js`, which let anyone spend the project's credit. Never call Gemini or put a key in browser code. Tests check both. The old `GEMINI_KEY`, `GEMINI_KEY_CAREERS` and `GEMINI_KEY_REPORT` settings in Vercel are unused.
+
+### Who may use the server endpoints
+
+`/api/conversation`, `/api/stt` and `/api/tts` accept only an **approved, phone-verified student** (`lib/auth.mjs`):
+
+- The page sends the student's Firebase ID token.
+- The server checks the token's signature, issuer, audience, expiry and sign-in time, and that the student signed in with a phone number.
+- It then reads `sessionRequests/{uid}` from Firestore using that same token, so the security rules apply. `status` must be `"approved"`. Pending, rejected and missing requests are refused.
+- Anything that cannot be checked is refused too (it fails closed). An approval is cached for at most a minute; a refusal for 5 seconds.
+- **Allow all students** (the admin dashboard switch, stored in `settings/access`) admits students who register while it is on. Their request stays `pending`, with `autoAdmitted: true`, and the rules accept that mark only while the switch is on. The server lets in an `approved` request, or a `pending` one with `autoAdmitted`. A rejection always wins. Turning the switch off stops new admissions but does not undo earlier ones; turning it on does not admit students already waiting.
+- `admin(req)` checks `admins/{uid}` separately. No endpoint uses it yet.
+- Each endpoint has its own per-student limit. These limits are in memory, per server instance.
+
+The voice endpoints (`lib/speech-server.mjs`) accept only:
+
+- `/api/stt`: `{ encoding, audio }`, up to about a minute of speech;
+- `/api/tts`: `{ text }`, up to 1,200 characters.
+
+The server fixes the language, model and voice, and sends the Google key in a header. The browser only ever gets a transcript or audio, or a short message it can show the student.
+
+Locally, `CONVERSATION_LOCAL_NO_AUTH=1` lets the test student use all three endpoints, on this computer only.
 
 ### Voice is not ready for students
 
@@ -96,11 +119,13 @@ Career cards contain no randomness. Ties, variety cards and display order are se
 ### The conversation code
 
 - `public/engine/interview.mjs` chooses questions, reads answers and decides when to stop. Questions are in `questions.mjs`, and typed-text matching is in `signals.mjs`.
-- The conversation is open-ended. Students answer only in their own words, typed or spoken, and the screen never shows answer options. Each question's `parts` are a hidden answer key: `optionsFromText()` in `signals.mjs` turns the student's words into the same structured evidence a tapped option used to give. `interview.answer({ selected })` still exists for tests only.
+- The conversation is a six-section journey (Discover, Get inspired, Imagine, Decide, Explore, Envision). Its order, cards and journey questions are in `public/engine/journey.mjs`, and `journey-evidence.mjs` builds the connected evidence shown in the summary. See `CONVERSATION_V2.md`.
+- Students can tap cards, answer in their own words (typed or spoken), or both. A card stands for an option in the question's answer key and is sent as `interview.answer({ selected })`, so it counts exactly as the key says. Words are still read by `optionsFromText()` in `signals.mjs`, or by Gemini through the server. Journey cards (fields, challenges, how you learn) are sent as `journey` and never become scoring evidence.
+- Card pictures are local files: original illustrations in `public/assets/cards/` (rebuild with `node scripts/build-card-art.mjs`) and licensed photographs in `public/assets/people/` (credits in `public/assets/CREDITS.md`). Only the page reads `public/visuals/manifest.mjs`; the engine never sees a picture.
 - `public/engine/conversation.mjs` holds the adapter interface, the mock, the server placeholder and the checks on AI wording.
 - `public/script.js` only draws the interview. Live students currently see the engine's own wording, because the server adapter is a placeholder until an authenticated endpoint exists (F-02).
 
-The reasoning activity's questions are in `public/engine/aptitude-items.mjs`, and its scoring is in `aptitude.mjs`. If you change a question, update `APTITUDE_CONTENT_REVIEW.md` as well. A test compares them.
+The reasoning activity's questions are in `public/engine/aptitude-items.mjs`: a bank of 24, of which students see a fixed form of 10 (`FORM_IDS`). Its scoring is in `aptitude.mjs` and `profile.mjs`. If you change a question or the form, update `APTITUDE_CONTENT_REVIEW.md` as well. A test compares them.
 
 The career cards are chosen in `select-cards.mjs`, worded in `exploration.mjs`, and described in `career-content.mjs`. That content is an unreviewed draft.
 

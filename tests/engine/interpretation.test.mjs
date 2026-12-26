@@ -227,7 +227,8 @@ test("the server adapter sees the last answer only when it is not private", asyn
   await phraseQuestion(adapter, interview.current(), interview.conversationContext());
   assert.equal(sent.at(-1).request.studentAnswer, "I love drawing");
   // Who inspires them is private, so the next question gets no words to respond to.
-  const after = reach("Q07", { Q12: "I admire my uncle, he is a nurse" });
+  const after = reach("Q12");
+  after.answer({ text: "I admire my uncle, he is a nurse" });
   await phraseQuestion(adapter, after.current(), after.conversationContext());
   assert.equal(sent.at(-1).request.studentAnswer, "");
   assert.deepEqual(sent[0].request.question, { id: "Q02" });

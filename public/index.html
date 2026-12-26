@@ -90,6 +90,7 @@
         <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <p class="ob-err" id="obErr"></p>
+      <p class="recaptcha-notice">This site is protected by reCAPTCHA and the Google <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer">Terms of Service</a> apply.</p>
 
       <div class="ob-admin-divider"><span>or</span></div>
       <button id="btnAdminLogin" class="ob-admin-btn">
@@ -145,7 +146,7 @@
       <div class="sec-head">
         <div class="sec-badge">MODULE 01</div>
         <h2 class="sec-title">Career Conversation</h2>
-        <p class="sec-desc">A short chat about what you enjoy and how you like to work. Answer honestly — there are no right or wrong answers.</p>
+        <p class="sec-desc">A conversation in six short parts: what you enjoy, who inspires you, new fields, real-world challenges, subjects, and your future. Tap the cards or answer in your own words. There are no right or wrong answers.</p>
       </div>
       <div class="chat-box" id="chatBox">
 
@@ -227,7 +228,7 @@
              ╚══════════════════════════════════════════╝ -->
         <p class="voice-hint hidden" id="voiceHint" role="status">This is what I heard. Check it, change anything you like, then press send.</p>
         <div class="chat-compose hidden" id="hybridCompose">
-          <textarea id="hybridTA" class="chat-ta" placeholder="Type your response…" rows="1"></textarea>
+          <textarea id="hybridTA" class="chat-ta" placeholder="Tell us a little more in your own words..." rows="1"></textarea>
           <div class="compose-btns">
             <!-- switch back to mic within Hybrid -->
             <button class="cmi-mode-btn cmi-mode-btn--kb" id="switchToMic" title="Switch to mic input">
@@ -253,7 +254,7 @@
              ║  No mic, no TTS — WhatsApp style        ║
              ╚══════════════════════════════════════════╝ -->
         <div class="chat-compose hidden" id="chatCompose">
-          <textarea id="chatTA" class="chat-ta" placeholder="Type your response…" rows="1"></textarea>
+          <textarea id="chatTA" class="chat-ta" placeholder="Tell us a little more in your own words..." rows="1"></textarea>
           <div class="compose-btns">
             <button class="btn-send" id="sendBtn">
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
@@ -276,7 +277,7 @@
       <div class="sec-head">
         <div class="sec-badge">MODULE 02</div>
         <h2 class="sec-title">Career Reasoning Activity</h2>
-        <p class="sec-desc">This is not an exam. There are no pass or fail results. It helps us understand which kinds of problems you may enjoy. Take your time, skip anything you like, and go back whenever you want.</p>
+        <p class="sec-desc">Ten short questions. This is not an exam, and there are no pass or fail results. It helps us understand which kinds of problems you may enjoy. Take your time, skip anything you like, and go back whenever you want.</p>
       </div>
       <div class="apt-dots" id="aptProgress"><div class="apt-dots-row" id="aptDotsRow" aria-hidden="true"></div></div>
       <div class="q-card" id="questionBlock">
@@ -491,6 +492,7 @@
         <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <p class="ob-err" id="otpErr"></p>
+      <p class="recaptcha-notice">This site is protected by reCAPTCHA and the Google <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer">Terms of Service</a> apply.</p>
       <div class="otp-footer-row">
         <button id="btnResendOTP" class="otp-resend-btn" disabled>
           Resend OTP <span id="resendTimer">(30s)</span>
@@ -618,6 +620,15 @@
         <div class="adm-stat-sep"></div>
         <div class="adm-stat"><span class="adm-stat-v" id="admRejectedCount">0</span><span class="adm-stat-l">Rejected</span></div>
       </div>
+      <!-- "Allow all students": a global setting in Firestore (settings/access). Admins only. -->
+      <div class="adm-allow" id="admAllowAll">
+        <label class="adm-switch">
+          <input type="checkbox" id="allowAllToggle" role="switch" disabled aria-describedby="allowAllState"/>
+          <span class="adm-switch-track" aria-hidden="true"></span>
+          <span class="adm-allow-title">Allow all students</span>
+        </label>
+        <div class="adm-allow-state" id="allowAllState" aria-live="polite">Loading…</div>
+      </div>
       <button class="adm-logout btn-admin-refresh" id="btnAdminRefresh">
         <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" width="13" height="13"><path d="M4 4v5h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 10A6 6 0 104.93 6.07L4 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         Refresh
@@ -708,8 +719,9 @@
 <!-- Firebase Firestore (session requests + completed sessions) -->
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-<!-- reCAPTCHA container — required by Firebase Phone Auth (invisible) -->
-<div id="recaptcha-container" style="display:none;"></div>
+<!-- reCAPTCHA container, required by Firebase Phone Auth (invisible). It is not hidden, so
+     Google's reCAPTCHA badge can show while the student signs in; the notice above is shown too. -->
+<div id="recaptcha-container"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 <script src="script.js"></script>

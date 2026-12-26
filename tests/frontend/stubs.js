@@ -1,7 +1,9 @@
 // Test only. Replaces Firebase and Chart.js, so nothing leaves the computer.
 globalThis.ops = [];
-globalThis.docs = { completedSessions: [], sessionRequests: [], admins: [] };
+globalThis.docs = { completedSessions: [], sessionRequests: [], admins: [], settings: [] };
 globalThis.readError = null; // set to make every document read fail
+globalThis.writeError = null; // set to make the next document write fail (one-shot when `once`)
+globalThis.written = []; // [path, data] for every write, so tests can see what was stored
 // Every network request the page makes, apart from the final test result.
 globalThis.networkLog = [];
 {
@@ -26,7 +28,12 @@ globalThis.confirm = (m) => { ops.push(`confirm ${m}`); return true; };
       ...query(),
       add: async () => { ops.push(`add ${name}`); },
       doc: (id) => ({
-        set: async () => { ops.push(`set ${name}/${id}`); },
+        set: async (data) => {
+          ops.push(`set ${name}/${id}`);
+          if (writeError) { const e = writeError; if (e.once) writeError = null; throw e; }
+          written.push([`${name}/${id}`, data]);
+          if (name === "settings") { docs.settings = docs.settings.filter((d) => d.id !== id); docs.settings.push({ id, data }); settingWatchers.forEach((f) => f()); }
+        },
         update: async (d) => { ops.push(`update ${name}/${id} ${d.status}`); },
         delete: async () => { ops.push(`delete ${name}/${id}`); },
         get: async () => {
@@ -35,10 +42,18 @@ globalThis.confirm = (m) => { ops.push(`confirm ${m}`); return true; };
           const found = docs[name]?.find((d) => d.id === id);
           return { exists: !!found, data: () => found?.data };
         },
-        onSnapshot: () => () => {},
+        // Only settings are watched live here; other documents never change during a test.
+        onSnapshot: (next) => {
+          if (name !== "settings") return () => {};
+          ops.push(`watch ${name}/${id}`);
+          const send = () => { const found = docs.settings.find((d) => d.id === id); next({ exists: !!found, data: () => found?.data }); };
+          settingWatchers.add(send); send();
+          return () => settingWatchers.delete(send);
+        },
       }),
     };
   };
+  const settingWatchers = new Set();
   const authListeners = [];
   globalThis.switchUser = (user) => { auth.currentUser = user; authListeners.forEach((f) => f(user)); };
   const auth = {
@@ -55,7 +70,16 @@ globalThis.confirm = (m) => { ops.push(`confirm ${m}`); return true; };
   globalThis.firebase = {
     initializeApp() {},
     auth: Object.assign(() => auth, { RecaptchaVerifier: class { clear() {} } }),
-    firestore: Object.assign(() => ({ collection }), { FieldValue: { serverTimestamp: () => 0 } }),
+    firestore: Object.assign(() => ({
+      collection,
+      // Like Firestore: writes are queued during the transaction and committed at the end.
+      runTransaction: async (fn) => {
+        const writes = [];
+        const result = await fn({ get: (ref) => ref.get(), set: (ref, data) => { writes.push([ref, data]); } });
+        for (const [ref, data] of writes) await ref.set(data);
+        return result;
+      },
+    }), { FieldValue: { serverTimestamp: () => 0 } }),
   };
 
   globalThis.Chart = class { destroy() {} };

@@ -198,10 +198,10 @@ test("the follow-up fits the person, always offers other reasons, and can be ski
   while (interview.current().id !== "Q12") interview.answer(UNSURE);
   interview.answer(type("Shah Rukh Khan"));
   const q = interview.current();
-  assert.equal(q.text, "What inspires you most about Shah Rukh Khan, and would you like to do similar work one day?");
+  assert.equal(q.text, "What inspires you most about Shah Rukh Khan, and would you like to do something similar one day?");
   assert.ok(q.parts[0].options.length >= 6 && ["performance", "business_sense", "creativity"].every((id) => q.parts[0].options.some((o) => o.id === id)));
   assert.equal(interview.answer(UNSURE).type, "accepted");
-  assert.equal(interview.current().id, "Q07");
+  assert.equal(interview.current().id, "JX-FIELDS"); // the next section of the journey
   // A reason already given in the first answer, with their own view on the job, is not asked for again.
   assert.ok(!student({}, type("I want to act like Shah Rukh Khan because of his creativity")).interview.askedIds().includes("FU-ASPIRE"));
 });
@@ -232,7 +232,7 @@ test("the report names a listed public figure, but never anyone else", () => {
   const r = student(design, type("Shah Rukh Khan"), pick({ admire: ["creativity"], similar: ["no"] }));
   const data = { profile: { ...r.profile, aptitude: { status: "skipped", domains: {} } }, ruledOut: r.ruledOut };
   const report = buildReport({ ...data, picks: ["designer", "journalist", "architect", "marketing_manager", "psychologist"] });
-  assert.match(reportText(report).join("\n"), /Who inspires you\nShah Rukh Khan\nWhat you admire\nCreativity/);
+  assert.match(reportText(report).join("\n"), /Inspired by\nShah Rukh Khan\nCreativity/);
   assert.match(JSON.stringify(report), /aspiration:creativity/);
   assert.doesNotMatch(JSON.stringify(report), /not sure about who/i);
 });

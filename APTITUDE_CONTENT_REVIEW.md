@@ -31,7 +31,37 @@ For the two people reviewing the questions, and the product owner.
 - **VER-1 to VER-4** depend on reading English. A student may find them hard because of language, not reasoning.
 - **SPA-2** uses pictures. Check it on a phone and with a screen reader.
 - **SPA-4** and **QUA-4** are well-known puzzle types, so coached students may have seen them.
-- Four questions in a domain give only a rough signal. Check that nobody plans to use the results for selection or ranking.
+- One or two questions in a domain give only a rough signal. Check that nobody plans to use the results for selection or ranking.
+
+## The 10-question student form (proposed, not validated)
+
+Students now answer 10 questions, not 24. The other 14 stay in the bank below, so they can be reviewed and used in a later form. Please review all 24, and the 10 first.
+
+The student form (form-2-draft) uses these 10: QUA-1, SCI-1, LOG-2, VER-2, SPA-3, PRA-2, QUA-3, LOG-3, VER-3, SCI-2.
+
+| Domain | Questions | Items |
+|---|---|---|
+| Working with numbers (quantitative) | 2 | QUA-1 (easy), QUA-3 (medium) |
+| Patterns and logic (logical) | 2 | LOG-2, LOG-3 (medium) |
+| Understanding text (verbal) | 2 | VER-2, VER-3 (medium) |
+| Testing ideas and reading results (scientific) | 2 | SCI-1 (easy), SCI-2 (medium) |
+| Shapes and space (spatial) | 1 | SPA-3 (medium) |
+| How things work (practical) | 1 | PRA-2 (medium) |
+
+**Why this split.** Every domain is assessed. Four domains get two questions, so their result rests on more than one answer. Spatial and practical get one each, because the form has room for 10 and these two carry the least weight in the career areas that use aptitude. The hard items were left out: with so few questions, items that most students can attempt tell us more. SPA-2 (a picture question) was left out so the form works the same on every screen and screen reader. The correct answers are spread over the four positions (a: 3, b: 2, c: 3, d: 2).
+
+**How it is scored** (`public/engine/profile.mjs` and `public/engine/aptitude.mjs`):
+
+- Each domain is scored on its own. There is no total score.
+- A domain is read only when all of its questions were answered. A skipped question is never counted as wrong, and a domain with a skip says nothing.
+- The share of correct answers gives the first form's value (a quarter or less −0.5, half 0, three quarters 0.5, all 1). This is then scaled by the number of questions out of the first form's 4, because fewer questions are weaker evidence:
+  - 2 questions: 0 right −0.25, 1 right 0, 2 right 0.5.
+  - 1 question: wrong −0.125, right 0.25.
+- Aptitude is 10% of a career area's fit, as before, and the stream recommendation still depends mainly on the conversation. With the new values, aptitude can move a career area's fit by at most +2.5 or −1.25 points (it was +5 or −2.5).
+- Results show as "comfortable", "mixed" or "not shown here", with confidence "indicative". They are never called "strong", because one or two answers cannot show that.
+- Results saved from the first form (4 questions a domain) keep their old values.
+
+**Limits.** This form has not been tried with students. Two questions, or one, cannot measure a domain reliably: a single slip changes the result. Before using it, try it with at least 30 students, check how often each item is answered correctly, and compare the results with the 24-question form for the same students.
 
 ## Items
 

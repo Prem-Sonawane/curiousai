@@ -18,7 +18,7 @@ const type = (text) => ({ text });
 const UNSURE = { selected: { unsure: true } };
 // Discovery questions (stream plans, subjects, experiments...) are never scored, so the limits on
 // scored questions are checked without them.
-const isDiscovery = (id) => /^(Q13|Q14|DS-.+)$/.test(id);
+const isDiscovery = (id) => /^(Q13|Q14|DS-.+|JX-.+)$/.test(id); // journey questions (JX-) are never scored either
 const scored = (ids) => ids.filter((id) => !isDiscovery(id));
 
 /** Answers every question from a script keyed by question ID. Anything missing is "Not sure yet". */
@@ -125,7 +125,8 @@ test("the science question needs evidence from a subject AND a separate interest
 
 test("a vague answer gets one clarification, only where it helps", () => {
   const r = run({ Q02: type("yes"), Q03: type("hmm") });
-  assert.deepEqual(r.ids.filter((id) => id.startsWith("FU-CLARIFY")), ["FU-CLARIFY-Q02", "FU-CLARIFY-Q03", "FU-CLARIFY-Q05"]);
+  // In journey order: Q05 (Discover) comes before Q03 (Explore).
+  assert.deepEqual(r.ids.filter((id) => id.startsWith("FU-CLARIFY")), ["FU-CLARIFY-Q02", "FU-CLARIFY-Q05", "FU-CLARIFY-Q03"]);
   // Saying "I don't know" is an answer. It is accepted, not asked again.
   const honest = run({ Q02: type("I'm not sure"), Q03: type("I don't know") });
   assert.ok(!honest.ids.some((id) => ["FU-CLARIFY-Q02", "FU-CLARIFY-Q03"].includes(id)));
@@ -215,11 +216,11 @@ test("the 16-question limit is reached and holds", () => {
   assert.equal(scored(r.ids).length, 16);
   assert.equal(r.interview.current(), null);
   assert.equal(r.interview.answer(type("more")).type, "finished");
-  assert.deepEqual(r.interview.progress(), { number: r.ids.length, about: Math.max(15, r.ids.length) });
+  assert.deepEqual(r.interview.progress(), { number: r.ids.length, about: Math.max(17, r.ids.length), section: null, sectionIndex: 6 });
 });
 
-test("progress starts at 1 of about 15", () => {
-  assert.deepEqual(createInterview().progress(), { number: 1, about: 15 });
+test("progress starts at 1 of about 17, in the first of six sections", () => {
+  assert.deepEqual(createInterview().progress(), { number: 1, about: 17, section: "discover", sectionIndex: 0 });
 });
 
 // --- Signals ---

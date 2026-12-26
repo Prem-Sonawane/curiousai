@@ -8,7 +8,8 @@ import { decideStream } from "../../public/engine/stream-decision.mjs";
 import { matchCareers } from "../../public/engine/career-match.mjs";
 import { buildReport, reportText } from "../../public/engine/report.mjs";
 import { createRanking } from "../../public/engine/ranking.mjs";
-import { LIBRARY } from "../../public/engine/career-library.mjs";
+import { LIBRARY, eligibleStreams } from "../../public/engine/career-library.mjs";
+const streamAccessAll = (id) => eligibleStreams(id).length === 4;
 import { PROFILES } from "./scenario-profiles.mjs";
 
 function run(name) {
@@ -78,8 +79,9 @@ test("5. likes Maths and Economics: Commerce, with Maths-based routes kept open"
 test("6. wants design but unsure of the stream: Arts, and design is never claimed to need one stream", () => {
   const r = run("designUnsure");
   assert.equal(r.decision.primary, "ARTS");
-  const bdes = r.report.pages[2].sections.find((s) => s.id === "roadmap").groups.find((g) => g.label.startsWith("B.Des"));
-  assert.match(bdes.items[0].text, /^Open with this stream/);
+  const designer = r.report.pages[1].sections.find((s) => s.id === "careers").cards.find((c) => c.id === "designer");
+  assert.match(designer.fit, /Open with Arts \/ Humanities$/);
+  assert.ok(streamAccessAll("designer"), "B.Des is open to every stream");
 });
 
 test("7. no goal: low confidence, every doubt named, no experiment or future follow-up forced on them", () => {
@@ -99,7 +101,7 @@ test("8. careers from all four shelves: the shelves are not votes", () => {
   assert.deepEqual(counts, without);
   assert.equal(r.d.stream.status, "leaning"); // "not sure, maybe PCM" is a lean, not a decision, and never an avoidance
   assert.deepEqual(r.d.stream.avoid, []);
-  const chosen = r.report.pages[1].sections.find((s) => s.id === "careers").chosen.map((c) => c.id);
+  const chosen = r.report.pages[1].sections.find((s) => s.id === "careers").cards.map((c) => c.id);
   assert.deepEqual(chosen, PROFILES.allShelves.picks);
 });
 
@@ -116,7 +118,7 @@ test("10. changes stream preference: the latest choice counts, the old reasons g
   assert.deepEqual(r.d.stream.history.map((h) => [h.from, h.to, h.reasons]), [["PCM", "COMMERCE", ["peers", "prestige"]]]);
   assert.deepEqual(r.d.stream.reasons, []);
   assert.equal(r.decision.primary, "COMMERCE");
-  assert.match(r.text, /Your stream plans changed during the chat/);
+  assert.match(r.text, /Stream in mind\nCommerce/); // the latest choice is the one shown
 });
 
 // --- Phase 6: choosing the top five ---

@@ -33,12 +33,43 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
+    // ---- Global access setting: "Allow all students" ----
+    // settings/access: { allowAll, updatedAt, updatedBy, version }. Any signed-in user may read
+    // it (the page and the server need it at sign-in). Only an admin may change it, recording
+    // who and when, and each change must add 1 to `version`, so of two admins saving at the same
+    // time from the same starting point, the second is refused instead of silently winning.
+    function allowAllOn() {
+      return exists(/databases/$(database)/documents/settings/access)
+        && get(/databases/$(database)/documents/settings/access).data.get('allowAll', false) == true;
+    }
+
+    function isAccessChange(previousVersion) {
+      let d = request.resource.data;
+      let fields = ['allowAll', 'updatedAt', 'updatedBy', 'version'];
+      return d.keys().hasOnly(fields) && d.keys().hasAll(fields)
+        && d.allowAll is bool
+        && d.updatedBy == request.auth.uid
+        && d.updatedAt == request.time
+        && d.version is int && d.version == previousVersion + 1;
+    }
+
+    match /settings/access {
+      allow get: if signedIn();
+      allow create: if isAdmin() && isAccessChange(0);
+      allow update: if isAdmin() && isAccessChange(resource.data.get('version', 0));
+      allow list, delete: if false;
+    }
+
     // ---- Student session requests (document ID = student's uid) ----
+    // A new request is always "pending". While "Allow all students" is on, it may also carry
+    // autoAdmitted: true, which lets the student in without an admin's decision. The rules accept
+    // that mark only if the setting is on at that moment, and nobody can add or remove it later.
     function isNewPendingRequest(uid) {
       let d = request.resource.data;
       let fields = ['uid', 'name', 'age', 'phone', 'email', 'city',
                     'status', 'createdAt', 'rejectionReason'];
-      return d.keys().hasOnly(fields) && d.keys().hasAll(fields)
+      return d.keys().hasOnly(fields.concat(['autoAdmitted'])) && d.keys().hasAll(fields)
+        && (!('autoAdmitted' in d) || (d.autoAdmitted == true && allowAllOn()))
         && d.uid == uid
         && d.status == 'pending'
         && d.rejectionReason == ''
@@ -77,9 +108,10 @@ service cloud.firestore {
       allow create, update: if false;
     }
 
-    // ---- Settings ----
+    // ---- Other settings ----
+    // Never settings/access, which has its own rules above.
     match /settings/{settingId} {
-      allow read, write: if isAdmin();
+      allow read, write: if isAdmin() && settingId != 'access';
     }
 
     // Anything not listed above is denied.

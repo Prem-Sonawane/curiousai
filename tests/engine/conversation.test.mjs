@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { buildRequest, createMockAdapter, createServerAdapter, phraseQuestion } from "../../public/engine/conversation.mjs";
 import { createInterview } from "../../public/engine/interview.mjs";
 
-// An interview that has reached Q03, with Q01 and Q02 already covered.
+// An interview that has reached Q03, with Q01 and Q02 answered and the steps in between skipped.
 function atSubjects() {
   const interview = createInterview({ sessionId: "SESSION-ID" });
   interview.answer({ text: "I love drawing" });
   interview.answer({ selected: { try: ["visual_design", "stories_media"] } });
+  while (interview.current().id !== "Q03") interview.answer({ selected: { unsure: true } });
   return { question: interview.current(), context: interview.conversationContext() };
 }
 const replying = (reply) => ({ name: "fake", phrase: async () => (typeof reply === "string" ? reply : JSON.stringify(reply)) });

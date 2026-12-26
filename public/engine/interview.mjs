@@ -16,10 +16,15 @@ import {
 } from "./questions.mjs";
 import {
   engagedWith, futureCoverage, mentionsPrestige, readCommitment, readDislikeReason, readFutureSelf, readReflection,
-  readStreamPreference, readStreamReasons, readSubjectViews, statesStreamPlan,
+  readStreamPreference, readSubjectViews, statesStreamPlan, STREAM_REASONS, isSubject,
 } from "./discovery.mjs";
 import { tasksFromText } from "./tasks.mjs";
-import { MAX_ASPIRATIONS, KINDS, areasOf, aspiration, clarityOf, clearlyRejectsScience, describe, readAspirations } from "./aspirations.mjs";
+import { FIGURES, MAX_ASPIRATIONS, KINDS, areasOf, aspiration, clarityOf, clearlyRejectsScience, describe, readAspirations } from "./aspirations.mjs";
+import {
+  ACTIVITY_THEMES, FIELD_BY_ID, HOBBIES, JOURNEY_ORDER, JOURNEY_VERSION, chooseScenario, fieldsQuestion,
+  readExtras, readFieldsAnswer, readScenarioAnswer, scenarioQuestion, sectionOf, SECTION_IDS,
+} from "./journey.mjs";
+import { buildEvidenceLayer, fieldsFromText, scenarioFromText } from "./journey-evidence.mjs";
 import { areasFromText, chosenOptions, isUnsure, isVague, optionsFromText, rejectsScience, signalsFromText } from "./signals.mjs";
 import { needsSupport } from "./safety.mjs";
 import { allowedFor, validateInterpretation } from "./interpretation.mjs";
@@ -29,8 +34,9 @@ export const MAX_QUESTIONS = 16;
 export const MAX_FOLLOW_UPS = 3; // besides the one question about a role model
 // Discovery questions (questions.mjs) are counted apart: they never add scoring evidence.
 export const MAX_DISCOVERY_FOLLOW_UPS = 5; // an experiment and its reflection count as one
-export const MAX_TOTAL = 20; // the conversation stays within about 15 to 20 questions
-const ABOUT = 13 + DISCOVERY_QUESTIONS.length;
+export const MAX_TOTAL = 20; // the conversation stays within about 16 to 20 questions
+// Every planned step, and the follow-up about a role model, which most students are asked.
+const ABOUT = JOURNEY_ORDER.length + 1;
 
 // The school subjects the scoring reads, and the Class 11 and 12 subjects they stand for.
 const SUBJECT_LINKS = {
@@ -88,7 +94,17 @@ export function createInterview({ sessionId = "" } = {}) {
       goal: { commitment: null, describesTasks: null, attraction: null, tasks: [], careerId: null, clusterId: null },
       experiments: [],    // { experimentId, clusterId, engaged, tasks, enjoyed, wouldRepeat, signal }
       subjectNotes: [],   // { subject, reason, questionId }: why a subject is not enjoyed
+      // The journey (journey.mjs). Never read by the scoring code or the stream decision.
+      journey: {
+        version: JOURNEY_VERSION,
+        hobbies: [],      // hobby card IDs, in the order chosen
+        fields: [],       // { fieldId, lens, depth, from: "tap" | "words" }
+        scenarios: [],    // { scenarioId, approach, reason, from }
+        learning: [], difficulty: null, combinations: {},
+        unsure: [],       // journey questions the student was not sure about
+      },
     },
+    sections: [],         // the section of each question asked, in order
   };
   const scoredCount = () => state.answers.filter((a) => !a.discovery).length;
   const wasAsked = (id) => state.asked.some((q) => q.id === id);
@@ -183,34 +199,78 @@ export function createInterview({ sessionId = "" } = {}) {
   function choose() {
     const last = state.asked.at(-1);
     if (last?.id === "DS-EXPERIMENT") return reflectQuestion(last.clusterId); // an activity is always followed by what the student made of it
+    const left = stepsLeft();
     const coreLeft = CORE_QUESTIONS.filter((q) => !isAnswered(q.id)).length + (probeAsked() ? 0 : 1);
-    const discoveryLeft = DISCOVERY_QUESTIONS.filter((q) => !wasAsked(q.id) && !(q.id === "Q13" && state.discovery.stream.skipped)).length;
     const followUp = scoredCount() < MAX_QUESTIONS ? chooseFollowUp() : null;
-    // Never let a follow-up use up the space a core question needs.
-    if (followUp && scoredCount() + 1 + coreLeft <= MAX_QUESTIONS && state.answers.length + 1 + coreLeft + discoveryLeft <= MAX_TOTAL) return followUp;
+    // Never let a follow-up use up the space a planned question needs.
+    if (followUp && scoredCount() + 1 + coreLeft <= MAX_QUESTIONS && state.answers.length + 1 + left <= MAX_TOTAL) return followUp;
     const extra = chooseDiscovery();
-    if (extra && state.answers.length + (extra.id === "DS-EXPERIMENT" ? 2 : 1) + coreLeft + discoveryLeft <= MAX_TOTAL) return extra;
-    const next = CORE_QUESTIONS.find((q) => !isAnswered(q.id));
-    if (!next || next.id === "Q11") {
-      const plan = nextDiscovery();
-      if (plan) return plan;
-    }
+    if (extra && state.answers.length + (extra.id === "DS-EXPERIMENT" ? 2 : 1) + left <= MAX_TOTAL) return extra;
     if (scoredCount() >= MAX_QUESTIONS) return null;
-    return (!next || next.id === "Q11") && !probeAsked() ? chooseProbe() : next ?? null;
+    return nextStep();
+  }
+
+  // ---- The planned journey (journey.mjs), one step at a time ----
+
+  // Q13 is skipped if the student has already said which stream they want.
+  const streamKnown = () => !["unknown", "undecided"].includes(state.discovery.stream.status);
+  function stepDone(step) {
+    if (step === "PROBE") return probeAsked();
+    if (step === "Q13") {
+      // Skipped when they have already said which stream they want. If they have not said why,
+      // the step is still to come, as the question about why.
+      const s = state.discovery.stream;
+      return wasAsked("Q13") || (s.skipped || streamKnown()) && (s.reasons.length > 0 || wasAsked("DS-STREAM-WHY") || s.skipped && !streamKnown());
+    }
+    if (step.startsWith("JX-") || step === "Q14") return wasAsked(step);
+    return isAnswered(step);
+  }
+  const stepsLeft = () => JOURNEY_ORDER.filter((step) => !stepDone(step)).length;
+
+  function nextStep() {
+    for (const step of JOURNEY_ORDER) {
+      if (step === "Q13" && !wasAsked("Q13") && !state.discovery.stream.skipped && streamKnown()) {
+        // They have said it already, so ask only why, if they have not said that either.
+        state.discovery.stream.skipped = true;
+        if (!state.discovery.stream.reasons.length && !wasAsked("DS-STREAM-WHY")) return streamReasonQuestion(streamTarget());
+        continue;
+      }
+      if (stepDone(step)) continue;
+      if (step === "PROBE") return chooseProbe();
+      if (step === "JX-FIELDS") return fieldsQuestion();
+      if (step === "JX-SCENARIO") {
+        // A challenge that connects with their answers, and a different one they may try as well.
+        const themes = journeyThemes();
+        const seed = answerFingerprint(profile());
+        const first = chooseScenario(themes, seed);
+        return scenarioQuestion(first, chooseScenario(themes, seed, [first]));
+      }
+      if (step === "Q13") return DISCOVERY_QUESTIONS[0];
+      if (step === "Q14") return DISCOVERY_QUESTIONS[1];
+      return CORE_QUESTIONS.find((q) => q.id === step);
+    }
+    return null;
+  }
+
+  // What the student has shown so far, for choosing a challenge they can connect with.
+  // Hobbies, activities they would try and fields they chose. Never a role model.
+  function journeyThemes() {
+    const themes = {};
+    const add = (list, amount) => { for (const t of list ?? []) themes[t] = (themes[t] ?? 0) + amount; };
+    const j = state.discovery.journey;
+    for (const id of j.hobbies) add(HOBBIES.find((h) => h.id === id)?.themes, 1);
+    for (const a of state.answers.filter((x) => x.questionId === "Q02")) for (const o of a.options.filter((x) => x.part === "try")) add(ACTIVITY_THEMES[o.id], 1);
+    for (const f of j.fields) {
+      const field = FIELD_BY_ID.get(f.fieldId);
+      // The reason they gave counts more than the field's name: AI chosen for its use in films
+      // connects with a creative challenge, not a robotics one.
+      add([field.theme], 1);
+      if (f.lens) add([field.lenses[f.lens].theme], 3);
+    }
+    return themes;
   }
 
   // ---- Discovery: what to ask next, only when it is still missing ----
-
-  // Q13, then Q14. Q13 is skipped if the student has already said which stream they want.
-  function nextDiscovery() {
-    const stream = state.discovery.stream;
-    if (!wasAsked("Q13") && !stream.skipped) {
-      if (stream.status === "unknown" || stream.status === "undecided") return DISCOVERY_QUESTIONS[0];
-      stream.skipped = true;
-      if (!stream.reasons.length && !wasAsked("DS-STREAM-WHY")) return streamReasonQuestion(streamTarget());
-    }
-    return wasAsked("Q14") ? null : DISCOVERY_QUESTIONS[1];
-  }
 
   const streamTarget = () => {
     const { want, science, status } = state.discovery.stream;
@@ -274,7 +334,10 @@ export function createInterview({ sessionId = "" } = {}) {
   let current = null;
   const advance = () => {
     current = choose();
-    if (current) state.asked.push(current);
+    if (current) {
+      state.asked.push(current);
+      state.sections.push(sectionOf(current, state.sections.at(-1)));
+    }
   };
 
   // ---- Recording an answer ----
@@ -351,9 +414,13 @@ export function createInterview({ sessionId = "" } = {}) {
 
     if (!explaining) {
       const kinds = options.filter((o) => o.kind).map((o) => o.kind);
-      const people = (read?.people ?? []).map((p) => aspiration({
+      // People chosen from the cards: a name and the field they are known for, never evidence.
+      const carded = options.filter((o) => o.figureId && FIGURES[o.figureId])
+        .map((o) => aspiration({ type: "person", figureId: o.figureId, field: FIGURES[o.figureId].field, influence: "own" }));
+      const typedPeople = (read?.people ?? []).filter((p) => !p.figureId || !carded.some((c) => c.figureId === p.figureId));
+      const people = [...carded, ...typedPeople.map((p) => aspiration({
         type: p.known ? "known_person" : "person", figureId: p.figureId, field: p.field, influence: p.family ? "unknown" : "own",
-      }));
+      }))];
       const tapped = kinds.filter((k) => KINDS[k].person)
         // Tapping "an actor" and typing an actor's name describes one person, not two.
         .filter((k) => !people.some((p) => (k === "known" ? p.type === "known_person" : p.type === "person" && (KINDS[k].field === null || p.field === KINDS[k].field))))
@@ -424,14 +491,36 @@ export function createInterview({ sessionId = "" } = {}) {
     if (how === "avoids" && item.clusterId) state.curious = state.curious.filter((id) => id !== item.clusterId);
   }
 
-  function answer({ selected, text = "", interpretation } = {}) {
+  /**
+   * `journey` carries what the student tapped on the journey cards: the answer to a journey
+   * question (JX-FIELDS, JX-SCENARIO), or a question's extra parts (journey.mjs EXTRA_PARTS).
+   * It is cleaned in journey.mjs and kept apart from the scoring evidence.
+   */
+  function answer({ selected, text = "", interpretation, journey } = {}) {
     if (!current) return { type: "finished" };
+    const question = current;
+    const result = answerCurrent({ selected, text, interpretation, journey });
+    if (result.type === "accepted") recordExtras(question, journey);
+    return result;
+  }
+
+  function recordExtras(question, raw) {
+    const extras = readExtras(question.answersAs ?? question.id, raw ?? {});
+    const j = state.discovery.journey;
+    if (extras.hobbies) j.hobbies = extras.hobbies;
+    if (extras.learning) j.learning = extras.learning;
+    if (extras.difficulty) j.difficulty = extras.difficulty;
+    if (extras.combinations) j.combinations = extras.combinations;
+  }
+
+  function answerCurrent({ selected, text = "", interpretation, journey } = {}) {
     const full = String(text).trim();
     const typed = full.slice(0, MAX_TEXT);
     const checked = interpretation !== undefined && typed && !selected ? validateInterpretation(interpretation, current, full) : null;
     // A concern raised by either check pauses the interview. Neither can clear the other's.
     if (needsSupport(typed) || checked?.value?.concern === true) return { type: "support" };
-    if (current.isDiscovery) return answerDiscovery(current, typed, checked?.ok ? checked.value : null, selected?.unsure === true, checked);
+    if (current.isJourney) return answerJourney(current, typed, journey, selected?.unsure === true);
+    if (current.isDiscovery) return answerDiscovery(current, typed, checked?.ok ? checked.value : null, selected?.unsure === true, checked, selected);
     if (checked?.ok) return answerInterpreted(current, typed, checked.value);
     const tapped = selected?.unsure === true ? [] : chosenOptions(current, selected);
     const unsure = selected?.unsure === true || (typed !== "" && isUnsure(typed));
@@ -645,25 +734,30 @@ export function createInterview({ sessionId = "" } = {}) {
     return read.want.length > 0 || read.science || read.undecided || read.avoid.length > 0 || read.family.length > 0;
   }
 
-  function answerDiscovery(question, typed, v, tappedUnsure, checked) {
-    const unsure = tappedUnsure || (typed !== "" && isUnsure(typed));
-    if (!typed && !unsure) return { type: "empty" };
-    const d = state.discovery;
-    const by = v ? "ai" : "rules";
-    let understood = false;
+  function answerDiscovery(question, typed, v, tappedUnsure, checked, selected = {}) {
     const kind = question.discovery;
+    const tapped = tappedDiscovery(kind, tappedUnsure ? {} : selected);
+    const unsure = tappedUnsure || tapped.undecided || (typed !== "" && isUnsure(typed));
+    if (!typed && !unsure && !tapped.any) return { type: "empty" };
+    const d = state.discovery;
+    const by = v ? "ai" : tapped.any && !typed ? "tap" : "rules";
+    let understood = false;
 
     if (kind === "stream" || kind === "stream_reason") {
-      const read = mergeStream(typed ? readStreamPreference(typed) : readStreamPreference(""), v?.streamPreference);
+      const read = mergeTapped(mergeStream(typed ? readStreamPreference(typed) : readStreamPreference(""), v?.streamPreference), tapped);
       if (kind === "stream") understood = noteStream(unsure && !read.want.length ? { ...read, undecided: true } : read, question.id, by);
       else if (read.want.length || read.avoid.length) noteStream(read, question.id, by);
-      const reasons = [...new Set([...(typed ? readStreamReasons(typed) : []), ...(v?.streamReasons ?? [])])];
+      // The reader's own reasons: a family pushing a different stream is never the student's reason.
+      const reasons = [...new Set([...(typed ? readStreamPreference(typed).reasons : []), ...(v?.streamReasons ?? []), ...tapped.reasons])]
+        .filter((r) => !(r === "parents" && d.stream.family.length && d.stream.want.length && !d.stream.want.some((w) => d.stream.family.includes(w) || (d.stream.family.includes("SCIENCE") && ["PCM", "PCB"].includes(w)))));
       for (const r of reasons) if (!d.stream.reasons.includes(r)) d.stream.reasons.push(r);
       understood ||= reasons.length > 0;
     }
     if (kind === "subjects" || kind === "subject_clarify") {
       const rules = readSubjectViews(typed, { bareMeans: kind === "subjects" ? "like" : null });
-      const views = v?.subjectViews?.length ? [...v.subjectViews, ...rules.filter((r) => !v.subjectViews.some((x) => x.subject === r.subject))] : rules;
+      const read = v?.subjectViews?.length ? [...v.subjectViews, ...rules.filter((r) => !v.subjectViews.some((x) => x.subject === r.subject))] : rules;
+      // A view the student tapped is theirs; the words only add subjects they did not tap.
+      const views = [...tapped.views, ...read.filter((r) => !tapped.views.some((t) => t.subject === r.subject))];
       for (const { subject, view, reason } of views) {
         const entry = d.subjects[subject] ??= { views: [], reasons: [], questionIds: [] };
         if (!entry.views.includes(view)) entry.views.push(view);
@@ -723,6 +817,77 @@ export function createInterview({ sessionId = "" } = {}) {
     state.revising = false;
     advance();
     return { type: "accepted", quality, ...(v ? { readBy: "ai" } : {}) };
+  }
+
+  // Cards tapped on a discovery question, as the same readings the words would give.
+  // Q13: { want: [PCM | PCB | SCIENCE | COMMERCE | ARTS | UNDECIDED], family: [... | NONE] }
+  // Q14: { views: { subject: like | dislike | curious } }      DS-STREAM-WHY: { reasons: [...] }
+  function tappedDiscovery(kind, selected = {}) {
+    const list = (key, allowed) => [...new Set(Array.isArray(selected?.[key]) ? selected[key] : [])].filter((x) => allowed.includes(x));
+    const streams = ["PCM", "PCB", "COMMERCE", "ARTS"];
+    const out = { want: [], science: false, undecided: false, family: [], reasons: [], views: [], any: false };
+    if (kind === "stream" || kind === "stream_reason") {
+      const want = list("want", [...streams, "SCIENCE", "UNDECIDED"]);
+      out.want = want.filter((x) => streams.includes(x)).slice(0, 2);
+      out.science = want.includes("SCIENCE") && !out.want.some((x) => x === "PCM" || x === "PCB");
+      out.undecided = want.includes("UNDECIDED") && !out.want.length && !out.science;
+      out.family = list("family", [...streams, "SCIENCE"]).slice(0, 2);
+      out.reasons = list("reasons", Object.keys(STREAM_REASONS));
+      out.any = want.length > 0 || out.family.length > 0 || out.reasons.length > 0 || list("family", ["NONE"]).length > 0;
+    }
+    if (kind === "subjects") {
+      const raw = selected?.views && typeof selected.views === "object" && !Array.isArray(selected.views) ? selected.views : {};
+      out.views = Object.entries(raw).filter(([subject, view]) => isSubject(subject) && ["like", "dislike", "curious"].includes(view))
+        .map(([subject, view]) => ({ subject, view, reason: null }));
+      out.any = out.views.length > 0;
+    }
+    return out;
+  }
+
+  // A stream the student tapped is their own wish; one tapped for their family is the family's.
+  function mergeTapped(read, tapped) {
+    if (!tapped.any) return read;
+    const family = [...new Set([...read.family, ...tapped.family])];
+    const avoid = read.avoid;
+    const want = [...new Set([...tapped.want, ...read.want])].filter((x) => !avoid.includes(x));
+    const science = (tapped.science || read.science) && !want.some((x) => x === "PCM" || x === "PCB") && !avoid.includes("PCM");
+    return { ...read, want, family, science, undecided: !want.length && !science && (tapped.undecided || read.undecided), tentative: read.tentative };
+  }
+
+  // ---- Journey answers (journey.mjs): never scoring evidence, never discovery evidence ----
+  // Nothing here touches the evidence, the tasks, the stream plans or the subjects the stream
+  // decision reads. Typed words are read only for the fields and approaches they name.
+
+  function answerJourney(question, typed, raw, tappedUnsure) {
+    const j = state.discovery.journey;
+    let understood = false;
+    if (question.cards === "fields") {
+      const tapped = readFieldsAnswer(raw ?? {});
+      const worded = typed ? fieldsFromText(typed) : [];
+      const list = tapped.fields.map((fieldId) => ({ fieldId, lens: tapped.lenses[fieldId] ?? null, depth: tapped.depth[fieldId] ?? null, from: "tap" }));
+      for (const w of worded) if (!list.some((x) => x.fieldId === w.fieldId)) list.push({ ...w, depth: null, from: "words" });
+      j.fields = list.slice(0, 3);
+      understood = j.fields.length > 0;
+    }
+    if (question.cards === "scenario") {
+      const allowed = [question.scenarioId, question.secondScenarioId].filter(Boolean);
+      const tapped = readScenarioAnswer(raw ?? {}, allowed).map((c) => ({ ...c, from: "tap" }));
+      if (!tapped.length && typed) {
+        const approach = scenarioFromText(question.scenarioId, typed);
+        if (approach) tapped.push({ scenarioId: question.scenarioId, approach, reason: null, from: "words" });
+      }
+      j.scenarios = tapped;
+      understood = tapped.length > 0;
+    }
+    const unsure = tappedUnsure || (!understood && typed !== "" && isUnsure(typed));
+    if (!understood && !typed && !unsure) return { type: "empty" };
+    if (!understood && !j.unsure.includes(question.id)) j.unsure.push(question.id);
+    const quality = understood ? "useful" : unsure ? "unsure" : isVague(typed) ? "vague" : "not_understood";
+    if (typed) state.transcript.push({ questionId: question.id, text: typed, readBy: "rules", reason: null, evidenceIds: [] });
+    state.answers.push({ questionId: question.id, answersAs: question.id, topic: question.topic, quality, options: [], evidenceIds: [], discovery: true, journey: true, private: false });
+    state.revising = false;
+    advance();
+    return { type: "accepted", quality };
   }
 
   // ---- Output ----
@@ -822,6 +987,7 @@ export function createInterview({ sessionId = "" } = {}) {
     state.revising = true;
     current = CORE_QUESTIONS.find((q) => q.id === "Q12");
     state.asked.push(current);
+    state.sections = state.asked.reduce((list, q) => [...list, sectionOf(q, list.at(-1))], []);
     return true;
   }
 
@@ -843,7 +1009,8 @@ export function createInterview({ sessionId = "" } = {}) {
     scienceGate,
     progress: () => {
       const number = state.answers.length + (current ? 1 : 0);
-      return { number, about: Math.max(ABOUT, number) };
+      const section = current ? state.sections.at(-1) : null;
+      return { number, about: Math.max(ABOUT, number), section, sectionIndex: section ? SECTION_IDS.indexOf(section) : SECTION_IDS.length };
     },
     askedIds: () => state.asked.map((q) => q.id),
     answers: () => structuredClone(state.answers),
@@ -852,6 +1019,8 @@ export function createInterview({ sessionId = "" } = {}) {
       const p = profile();
       return {
         profile: p,
+        // What the six sections showed together (journey-evidence.mjs). For the summary only.
+        journey: buildEvidenceLayer(p, { answers: state.answers }),
         ruledOut: { clusterIds: [...state.avoid], careerIds: [], science: rejectsScienceOverall() },
         summary: summarise(p, { answers: state.answers.filter((a) => !a.discovery), outlook: state.outlook, avoid: [...state.avoid], contradictions: state.contradictions, hasFamilyView: state.family.length > 0 || p.aspirations.some((a) => a.influence === "family"),
           excludedAspirations: excludedAspirations(p, rejectsScienceOverall()) }),

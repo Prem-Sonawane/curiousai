@@ -93,6 +93,16 @@ function chatErrorBubble(message) {
 }
 
 /* ═══ VOICE — Google Cloud STT + TTS via serverless ═════════ */
+// A problem with voice. `message` is the server's own short text for the student, never a
+// provider's error. Anything else gets one general message.
+class VoiceError extends Error {
+  constructor(message) { super(typeof message === "string" && message.length < 200 ? message : ""); this.name = "VoiceError"; }
+}
+const VOICE_PROBLEM = "Voice is not available right now. You can type your answer instead.";
+function showVoiceProblem(err) {
+  const status = document.getElementById("micStatus");
+  if (status) status.textContent = (err instanceof VoiceError && err.message) || VOICE_PROBLEM;
+}
 const VOICE = {
 
   _mediaRecorder:    null,
@@ -106,6 +116,8 @@ const VOICE = {
   _analyser:         null,
   SILENCE_THRESHOLD: 12,
   SILENCE_DURATION:  2200,
+  MAX_RECORDING_MS:  55000,
+  _maxTimer:         null,
 
   start(onResult, onEnd) {
     if (!navigator.mediaDevices || !window.MediaRecorder) {
@@ -132,6 +144,8 @@ const VOICE = {
       this._mediaRecorder = mr;
       mr.ondataavailable = (e) => { if (e.data && e.data.size > 0) this._audioChunks.push(e.data); };
       mr.start(100);
+      // Each answer is sent as one recording, which Google accepts up to about a minute long.
+      this._maxTimer = setTimeout(() => this.stop(), this.MAX_RECORDING_MS);
       console.log('✅ Recording — mime:', mime);
 
       try {
@@ -176,6 +190,7 @@ const VOICE = {
     const mr = this._mediaRecorder;
     this._mediaRecorder = null;
     if (this._silenceTimer) { clearTimeout(this._silenceTimer); this._silenceTimer = null; }
+    if (this._maxTimer)     { clearTimeout(this._maxTimer); this._maxTimer = null; }
     if (this._audioCtx)     { this._audioCtx.close().catch(()=>{}); this._audioCtx = null; }
     this._analyser = null;
 
@@ -187,7 +202,10 @@ const VOICE = {
       try {
         const transcript = await this._stt(blob, mime);
         if (transcript && this._onResultCallback) this._onResultCallback(transcript, true);
-      } catch(err) { console.error('STT error:', err); }
+      } catch(err) {
+        console.error('STT error:', err?.name ?? 'error');
+        showVoiceProblem(err);
+      }
       if (this._onEndCallback) this._onEndCallback();
     };
     mr.stop();
@@ -205,45 +223,18 @@ const VOICE = {
     else if (mime.includes('mp4'))  encoding = "MP4";
     else                            encoding = "WEBM_OPUS";
 
+    // Only the recording and its format. The server sets the language, model and word hints.
     const res = await fetch(CONFIG.STT_URL, {
       method:  "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        config: {
-          encoding,
-          sampleRateHertz:            48000,
-          languageCode:               "en-IN",
-          model:                      "latest_long",
-          enableAutomaticPunctuation: true,
-          speechContexts: [{
-            phrases: [
-              "JEE","JEE Main","JEE Advanced","NEET","BITSAT",
-              "MHT-CET","CUET","NDA","CLAT","CA","UPSC",
-              "PCM","PCB","PCMB","Science","Commerce","Arts",
-              "Physics","Chemistry","Mathematics","Biology",
-              "Class 10","Class 11","Class 12","SSC","CBSE","ICSE",
-              "IIT","NIT","BITS Pilani","MBBS","engineering",
-              "medical","doctor","biotech","software engineer",
-              "data science","machine learning","artificial intelligence",
-              "cybersecurity","aerospace","neuroscience","pilot",
-              "entrepreneur","career guidance","stream selection",
-            ],
-            boost: 20,
-          }],
-        },
-        audio: { content: base64Audio },
-      }),
+      headers: await authHeaders(),
+      body: JSON.stringify({ encoding, audio: base64Audio }),
     });
-
-    if (!res.ok) {
-      const e = await res.json().catch(() => ({}));
-      throw new Error(e?.error?.message || `STT ${res.status}`);
-    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new VoiceError(data?.message);
 
     // The student checks and corrects the text before sending it. It never goes to an AI,
     // and it is not logged.
-    const data = await res.json();
-    return data.results?.[0]?.alternatives?.[0]?.transcript?.trim() ?? '';
+    return String(data.transcript ?? "").trim();
   },
 
   _ttsQueue:   [],
@@ -266,10 +257,11 @@ const VOICE = {
     let clean = cleanForTTS(text.replace(/<[^>]+>/g, '')); // do not read tags aloud
     if (!clean) return;
 
-    if (clean.length > 4800) {
-      clean = clean.substring(0, 4800);
-      const lastSpace = clean.lastIndexOf(' ');
-      if (lastSpace > 4000) clean = clean.substring(0, lastSpace);
+    // The server reads aloud at most 1,200 characters at a time.
+    if (clean.length > 1200) {
+      clean = clean.substring(0, 1200);
+      const lastStop = Math.max(clean.lastIndexOf('. '), clean.lastIndexOf('? '));
+      clean = clean.substring(0, lastStop > 600 ? lastStop + 1 : clean.lastIndexOf(' '));
     }
 
     setInputState(true);
@@ -290,28 +282,14 @@ const VOICE = {
     };
 
     try {
+      // Only the text. The server sets the voice and audio settings.
       const res = await fetch(CONFIG.TTS_URL, {
         method:  "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          input: { text },
-          voice: {
-            languageCode: "en-IN",
-            name:         "en-IN-Neural2-D",
-            ssmlGender:   "FEMALE",
-          },
-          audioConfig: {
-            audioEncoding: "MP3",
-            speakingRate:  1.0,
-            pitch:         0.0,
-          },
-        }),
+        headers: await authHeaders(),
+        body: JSON.stringify({ text }),
       });
 
-      if (!res.ok) {
-        const e = await res.json().catch(() => ({}));
-        throw new Error(e?.error?.message || `TTS ${res.status}`);
-      }
+      if (!res.ok) throw new VoiceError((await res.json().catch(() => ({})))?.message);
 
       const data  = await res.json();
       const bytes = atob(data.audioContent);
@@ -337,7 +315,7 @@ const VOICE = {
       audio.play().catch(err => { console.warn('Autoplay blocked:', err); safeEnableMic(); });
 
     } catch(err) {
-      console.error('TTS error:', err);
+      console.error('TTS error:', err?.name ?? 'error');
       enableMic();
     }
   },
@@ -492,7 +470,6 @@ async function sendOTP(phoneNumber) {
     if (oldContainer) {
       const newContainer = document.createElement("div");
       newContainer.id = "recaptcha-container";
-      newContainer.style.display = "none";
       oldContainer.parentNode.replaceChild(newContainer, oldContainer);
     }
 
@@ -512,8 +489,8 @@ async function sendOTP(phoneNumber) {
     startResendTimer();
 
   } catch(err) {
-    console.error("OTP send error:", err);
-    errEl.textContent = "Could not send OTP. Check your phone number and try again.";
+    console.error("OTP send error:", err?.code ?? "unknown");
+    errEl.textContent = otpProblem("send", err);
     if (window._recaptchaVerifier) {
       window._recaptchaVerifier.clear();
       window._recaptchaVerifier = null;
@@ -522,6 +499,35 @@ async function sendOTP(phoneNumber) {
     btnEl.disabled = false;
     btnEl.querySelector("span").textContent = "Initialise Session";
   }
+}
+
+// What to tell the student when sending or checking the OTP fails. Firebase's own error text is
+// never shown: it can include internal details. Codes are from the Firebase Auth web SDK.
+const OTP_PROBLEMS = {
+  invalidPhone: "That phone number does not look right. Please check the 10-digit number and try again.",
+  wrongCode: "That OTP is not correct. Please check the code and try again.",
+  expired: "This OTP has expired. Please tap \"Resend OTP\" to get a new one.",
+  tooMany: "Too many attempts. Please wait a few minutes before trying again.",
+  quota: "We cannot send more OTPs right now. Please try again later.",
+  network: "We could not reach the server. Please check your internet connection and try again.",
+  recaptcha: "We could not confirm this browser. Please reload the page and try again.",
+  unavailable: "Phone sign-in is not available right now. Please try again later.",
+  missingCode: "Please enter the 6-digit OTP.",
+};
+const OTP_CODES = {
+  "auth/invalid-phone-number": "invalidPhone", "auth/missing-phone-number": "invalidPhone",
+  "auth/invalid-verification-code": "wrongCode", "auth/missing-verification-code": "missingCode",
+  "auth/code-expired": "expired", "auth/session-expired": "expired", "auth/invalid-verification-id": "expired", "auth/missing-verification-id": "expired",
+  "auth/too-many-requests": "tooMany",
+  "auth/quota-exceeded": "quota",
+  "auth/network-request-failed": "network", "auth/timeout": "network",
+  "auth/captcha-check-failed": "recaptcha", "auth/invalid-app-credential": "recaptcha", "auth/missing-app-credential": "recaptcha", "auth/web-storage-unsupported": "recaptcha",
+  "auth/operation-not-allowed": "unavailable", "auth/unauthorized-domain": "unavailable", "auth/app-not-authorized": "unavailable", "auth/invalid-api-key": "unavailable", "auth/internal-error": "unavailable",
+};
+function otpProblem(stage, err) {
+  const kind = OTP_CODES[err?.code];
+  if (kind) return OTP_PROBLEMS[kind];
+  return stage === "send" ? "We could not send the OTP. Please check your number and try again." : "We could not check the OTP. Please try again.";
 }
 
 let _resendInterval = null;
@@ -553,21 +559,19 @@ async function verifyOTP() {
   btnEl.querySelector("span").textContent = "Verifying…";
 
   try {
-    if (!fbConfirmationResult) throw new Error("No OTP sent yet. Please go back and try again.");
+    if (!fbConfirmationResult) throw Object.assign(new Error("no code requested"), { code: "app/no-otp" });
 
     const result = await fbConfirmationResult.confirm(otp);
     S.firebaseUid = result.user.uid;
+    // Signed in: the reCAPTCHA check is no longer needed, so its badge goes too.
+    if (window._recaptchaVerifier) { try { window._recaptchaVerifier.clear(); } catch(e) {} window._recaptchaVerifier = null; }
 
     document.getElementById("otpScreen").classList.add("hidden");
     await createSessionRequest(result.user.uid);
 
   } catch(err) {
-    console.error("OTP verify error:", err);
-    if (err.code === "auth/invalid-verification-code") {
-      errEl.textContent = "Invalid OTP. Please try again.";
-    } else {
-      errEl.textContent = "Verification failed: " + (err.message || "Unknown error.");
-    }
+    console.error("OTP verify error:", err?.code ?? "unknown");
+    errEl.textContent = fbConfirmationResult ? otpProblem("verify", err) : "Please go back and request a new OTP.";
     btnEl.disabled = false;
     btnEl.querySelector("span").textContent = "Verify OTP";
   }
@@ -596,7 +600,7 @@ async function createSessionRequest(uid) {
       return;
     }
 
-    await ref.set({
+    const request = {
       uid:             uid,
       name:            S.name,
       age:             S.age,
@@ -606,7 +610,29 @@ async function createSessionRequest(uid) {
       status:          "pending",
       createdAt:       firebase.firestore.FieldValue.serverTimestamp(),
       rejectionReason: "",
-    });
+    };
+
+    // "Allow all students" (settings/access). When it is on, the request is marked as admitted,
+    // and stays "pending" for the admin to see. Firestore accepts the mark only if the setting is
+    // really on, and the server checks the stored request on every protected call. If the setting
+    // cannot be read, or was turned off a moment ago, the student simply waits for approval.
+    let allowAll = false;
+    try {
+      const setting = await fbDb.collection("settings").doc("access").get();
+      allowAll = setting.exists && setting.data().allowAll === true;
+    } catch (e) {
+      allowAll = false;
+    }
+    if (allowAll) {
+      try {
+        await ref.set({ ...request, autoAdmitted: true });
+        showWaitingScreen(uid);
+        return;
+      } catch (e) {
+        if (e?.code !== "permission-denied") throw e;
+      }
+    }
+    await ref.set(request);
 
     showWaitingScreen(uid);
   } catch(err) {
@@ -639,8 +665,10 @@ function showWaitingScreen(uid) {
       if (!docSnap.exists) return;
       const data   = docSnap.data();
       const status = data.status;
+      // Approved by an admin, or admitted while "Allow all students" was on. A rejection always wins.
+      const admitted = status === "approved" || (status === "pending" && data.autoAdmitted === true);
 
-      if (status === "approved") {
+      if (admitted) {
         if (fbWaitingUnsubscribe) { fbWaitingUnsubscribe(); fbWaitingUnsubscribe = null; }
         screen.classList.add("hidden");
 
@@ -685,7 +713,9 @@ async function loadInterviewEngine() {
     import("./engine/library-cards.mjs"), import("./engine/ranking.mjs"), import("./engine/pathways.mjs"),
     import("./engine/report.mjs"), import("./engine/pdf.mjs"),
   ]);
-  return Object.assign({}, ...modules);
+  // The journey content and the pictures stay in their own namespaces.
+  const [journey, visuals] = await Promise.all([import("./engine/journey.mjs"), import("./visuals/manifest.mjs")]);
+  return Object.assign({}, ...modules, { journey, visuals });
 }
 
 // Random, so the profile cannot be linked to an account, phone number or name.
@@ -708,7 +738,7 @@ async function startConversation() {
   // unless the page was opened with ?ai=on on this computer (DEVELOPMENT.md).
   const localAI = IS_LOCAL_DEV && new URLSearchParams(window.location.search).get("ai") === "on";
   conversationAdapter = S.isTestStudent && !localAI ? interviewEngine.createMockAdapter() : interviewEngine.createServerAdapter({ send: sendToConversationServer });
-  addAIMsg(`Hi ${S.name}! This is a relaxed chat, not a test. There are no right or wrong answers. Answer in your own words, and it is always fine to say you are not sure. Please do not share phone numbers or addresses here.`);
+  addAIMsg(`Hi ${S.name}! This is a relaxed chat, not a test. There are no right or wrong answers. Tap the cards or answer in your own words, and it is always fine to say you are not sure. Please do not share phone numbers or addresses here.`);
   await askNextQuestion();
 }
 
@@ -716,15 +746,21 @@ async function startConversation() {
 // remembers a broken module until the page is loaded again.
 // The only request to the AI conversation. The server holds the key and calls the AI; this page
 // never does. The student's name is removed first, and their sign-in proves who is asking.
+// The signed-in student's Firebase ID token, for the protected endpoints. The server checks it,
+// and checks with Firestore that an admin approved the student. Nothing else here is trusted.
+async function authHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  const token = await fbAuth.currentUser?.getIdToken?.();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
 async function sendToConversationServer(body, { signal } = {}) {
   const withoutName = (text) => (typeof text === "string" && S.name.trim().length > 1
     ? text.split(S.name.trim()).join("[name]") : text);
   const request = { ...body.request };
   for (const key of ["answer", "studentAnswer"]) if (key in request) request[key] = withoutName(request[key]);
-  const headers = { "Content-Type": "application/json" };
-  const token = await fbAuth.currentUser?.getIdToken?.();
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch("/api/conversation", { method: "POST", headers, body: JSON.stringify({ ...body, request }), signal });
+  const response = await fetch("/api/conversation", { method: "POST", headers: await authHeaders(), body: JSON.stringify({ ...body, request }), signal });
   if (!response.ok) throw new Error(`conversation server: ${response.status}`); // never shown to the student
   return response.json();
 }
@@ -752,62 +788,551 @@ async function askNextQuestion() {
   setTyping(false);
   interviewBusy = false;
 
+  const progress = interview.progress();
+  showSectionProgress(progress);
+  if (progress.section && progress.section !== lastSection) addSectionIntro(progress.section);
+  lastSection = progress.section;
   const text = [wording.acknowledgement, wording.questionText].filter(Boolean).join(" ");
   setLock(false);
   addAIMsg(text);
-  if (question.info === "combinations") addCombinationPanel();
-  readyForAnswer();
-  const { number, about } = interview.progress();
-  document.getElementById("convProgress").textContent = `Discovery conversation: ${number} of about ${about}`;
+  showJourneyStep(question);
 }
 
-// What each stream usually studies, shown beside the question about Class 11 subjects. Built from
-// engine data with textContent only. It informs the answer but offers nothing to tap.
-function addCombinationPanel() {
-  const { STREAM_COMBINATIONS: combos, CLASS12_SUBJECTS: names, STREAM_LABELS: labels, COMBINATION_NOTE: note } = interviewEngine;
-  const subjects = (ids) => ids.map((id) => names[id]).join(", ");
-  const rows = Object.entries(combos).map(([stream, c]) => el("div", "combo",
-    el("h5", "", labels[stream]),
-    el("p", "", el("strong", "", c.chooseFrom ? "Usually: " : "Core: "), c.chooseFrom ? `${subjects(c.core)}, plus a few of ${subjects(c.chooseFrom)}` : subjects(c.core)),
-    el("p", "combo-optional", el("strong", "", "Sometimes offered: "), subjects(c.optional))));
-  const panel = el("div", "msg msg-ai msg-info", el("div", "msg-bub combo-panel", ...rows, el("p", "combo-note", note)));
-  panel.setAttribute("role", "note");
-  panel.setAttribute("aria-label", "Subjects in each stream");
-  document.getElementById("chatFeed").appendChild(panel);
+/* ═══ DISCOVERY JOURNEY ═════════════════════════════════
+   Six connected sections (public/engine/journey.mjs). Each question can be answered by tapping
+   cards, in the student's own words (typed or spoken), or both. The cards stand for the engine's
+   own answer-key options, so a tap counts exactly as the engine says, and pictures come from
+   public/visuals/manifest.mjs: no picture can change an answer or a score.
+   Everything is built with createElement and textContent.
+═══════════════════════════════════════════════════════════ */
+let journeyStep = null;   // { question, st, panel }; panel is null when the step is answered only in words
+const INPUT_PLACEHOLDER = "Tell us a little more in your own words...";
+let lastSection = null;
+
+const J = () => interviewEngine.journey;
+const V = () => interviewEngine.visuals;
+
+function showSectionProgress({ number, about, sectionIndex }) {
+  const box = document.getElementById("convProgress");
+  const steps = J().SECTIONS.map((s, i) => {
+    const state = i < sectionIndex ? "done" : i === sectionIndex ? "current" : "todo";
+    const step = el("li", `jr-step jr-step--${state}`, el("span", "jr-step__dot", i < sectionIndex ? "✓" : String(i + 1)), el("span", "jr-step__name", s.title));
+    if (state === "current") step.setAttribute("aria-current", "step");
+    return step;
+  });
+  const list = el("ol", "jr-steps", ...steps);
+  list.setAttribute("aria-label", "Conversation sections");
+  const current = J().SECTIONS[sectionIndex];
+  box.replaceChildren(list, el("p", "jr-steps__text",
+    current ? `Part ${sectionIndex + 1} of 6: ${current.title} · question ${number} of about ${about}` : "Discovery conversation complete"));
+}
+
+function addSectionIntro(sectionId) {
+  const index = J().SECTION_IDS.indexOf(sectionId);
+  const s = J().SECTIONS[index];
+  const card = el("div", "jr-intro",
+    artImage(`section-${sectionId}`, ""),
+    el("div", "jr-intro__text", el("p", "jr-intro__kicker", `Part ${index + 1} of 6`), el("h4", "", `${s.title}: ${s.tagline}`), el("p", "", s.intro)));
+  document.getElementById("chatFeed").appendChild(card);
   scrollFeed();
 }
 
-// The conversation is open-ended: students answer in their own words, typed or spoken. The
-// engine's answer key is never drawn, so no answer is suggested or made easier to pick.
-function readyForAnswer() {
-  document.getElementById("chatOptions").replaceChildren();
+// A picture for a card. Its box keeps its shape while loading, and shows a plain colour if the
+// file is slow or missing, so the card always works without it.
+function artImage(key, alt = "", className = "jr-art") {
+  const box = el("div", className);
+  const src = V().cardArt(key);
+  if (!src) { box.classList.add("jr-art--missing"); return box; }
+  const img = el("img", "");
+  img.alt = alt;
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.addEventListener("load", () => box.classList.add("jr-art--ready"), { once: true });
+  img.addEventListener("error", () => { box.classList.add("jr-art--missing"); img.remove(); }, { once: true });
+  img.src = src;
+  box.appendChild(img);
+  return box;
+}
+
+function portrait(person) {
+  const info = V().PEOPLE[person.id] ?? { photo: null, credit: "" };
+  const initials = () => el("div", "jr-portrait__initials", initialsOf(person.name.replace(/^Dr\.\s*/, "")));
+  const box = el("div", "jr-portrait");
+  if (!info.photo) { box.appendChild(initials()); return box; }
+  const img = el("img", "");
+  img.alt = `Photograph of ${person.name}`;
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.addEventListener("error", () => { img.replaceWith(initials()); }, { once: true });
+  img.src = info.photo;
+  box.appendChild(img);
+  return box;
+}
+
+// ---- Small controls ----
+
+function toggleIn(list, id, max, exclusive = []) {
+  const at = list.indexOf(id);
+  if (at >= 0) { list.splice(at, 1); return true; }
+  if (exclusive.includes(id)) { list.splice(0, list.length, id); return true; }
+  for (const x of exclusive) { const i = list.indexOf(x); if (i >= 0) list.splice(i, 1); }
+  if (list.length >= max) return false;
+  list.push(id);
+  return true;
+}
+
+function pressButton(className, k, pressed, run, ...children) {
+  const b = el("button", className, ...children);
+  b.type = "button";
+  b.dataset.k = k;
+  b.setAttribute("aria-pressed", String(pressed));
+  b.addEventListener("click", () => {
+    if (journeyStep) { journeyStep.lastKey = k; if (k !== "unsure") journeyStep.st.unsure = false; }
+    run();
+  });
+  return b;
+}
+
+const chip = (k, label, pressed, run, extra = "") => pressButton(`jr-chip ${extra}`, k, pressed, run, el("span", "", label));
+
+function group(title, className, ...children) {
+  const box = el("div", `jr-group ${className}`, ...(title ? [el("h5", "jr-group__title", title)] : []), ...children);
+  box.setAttribute("role", "group");
+  if (title) box.setAttribute("aria-label", title);
+  return box;
+}
+
+// A card the student can pick. `art` is an illustration key; `top` replaces it (a portrait).
+function pickCard({ k, label, hint, art, top, pressed, run, more = [], className = "" }) {
+  return pressButton(`jr-card ${className}`, k, pressed, run,
+    ...(top ? [top] : art ? [artImage(art)] : []),
+    el("span", "jr-card__body", el("span", "jr-card__label", label), ...(hint ? [el("span", "jr-card__hint", hint)] : []), ...more),
+    el("span", "jr-card__tick", "✓"));
+}
+
+// A card with two answers, such as "I'd try" and "Skip". Only one of them can be on.
+function twoWayCard({ k, label, hint, art, choices }) {
+  const card = el("div", `jr-card jr-card--two${choices.some((c) => c.pressed) ? " is-chosen" : ""}`,
+    ...(art ? [artImage(art)] : []),
+    el("span", "jr-card__body", el("span", "jr-card__label", label), ...(hint ? [el("span", "jr-card__hint", hint)] : [])),
+    el("span", "jr-card__pair", ...choices.map((c) => chip(`${k}-${c.id}`, c.label, c.pressed, c.run, c.id === choices[0].id ? "jr-chip--yes" : "jr-chip--no"))));
+  card.setAttribute("role", "group");
+  card.setAttribute("aria-label", label);
+  return card;
+}
+
+// ---- The panel for one question ----
+
+function showJourneyStep(question) {
+  const st = { parts: {}, journey: {}, open: {} };
+  const placeholder = INPUT_PLACEHOLDER;
+  for (const id of ["chatTA", "hybridTA"]) { const box = document.getElementById(id); if (box) box.placeholder = placeholder; }
+  if (!stepContent(question, st, { refresh() {}, over() {} })) { journeyStep = { question, st, panel: null, wrap: null }; return; }
+  const panel = el("div", "jr-panel");
+  panel.setAttribute("role", "group");
+  panel.setAttribute("aria-label", "Your answer");
+  const wrap = el("div", "msg msg-ai jr-msg", panel);
+  document.getElementById("chatFeed").appendChild(wrap);
+  journeyStep = { question, st, panel, wrap };
+  renderJourneyStep();
   scrollFeed();
 }
 
-// The only way an answer enters the interview: text the student chose to send, typed or spoken.
-async function submitInterviewAnswer({ text = "" }) {
+// Redraws the panel after a change. Focus returns to the control the student just used, so
+// keyboard and screen-reader users keep their place.
+function renderJourneyStep() {
+  const { question, st, panel } = journeyStep;
+  const focusKey = journeyStep.lastKey;
+  const limit = el("p", "jr-limit", journeyStep.message ?? "");
+  limit.setAttribute("aria-live", "polite");
+  journeyStep.message = "";
+  const ctx = {
+    refresh: () => renderJourneyStep(),
+    over: (max) => { journeyStep.message = `You can choose up to ${max} here. Tap one again to remove it.`; },
+  };
+  const next = el("button", "jr-next", "Continue");
+  next.type = "button";
+  next.dataset.k = "continue";
+  next.addEventListener("click", () => submitStep(currentTyped()));
+  panel.replaceChildren(...stepContent(question, st, ctx), limit,
+    el("div", "jr-actions", el("p", "jr-hint", "Tap the cards, tell us in your own words below, or both."), next));
+  if (focusKey) panel.querySelector(`[data-k="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+}
+
+// What is in the text box now, without sending it.
+function currentTyped() {
+  const box = document.getElementById(S.convMode === "chat" ? "chatTA" : "hybridTA");
+  const text = box?.value?.trim() ?? "";
+  if (box) { box.value = ""; box.style.height = "auto"; }
+  return text;
+}
+
+const optionsOf = (question, key) => question.parts.find((p) => p.key === key)?.options ?? [];
+const partOf = (question, key) => question.parts.find((p) => p.key === key);
+const listFor = (st, key) => (st.parts[key] ??= []);
+const exclusiveIds = (part) => part.options.filter((o) => o.exclusive).map((o) => o.id);
+
+// Which steps get cards. Cards are used only where picking is itself part of the discovery
+// (pictures, people, fields, challenges, subjects, streams). Open questions get no answer
+// chips at all: the student answers in their own words, and the engine reads them as before.
+function stepContent(question, st, ctx) {
+  const id = question.id;
+  const base = question.answersAs ?? question.id;
+  const steps = {
+    Q01: hobbyStep, Q02: tryStep, Q03: subjectStep, Q04: comfortStep,
+    Q06: (q, s, c) => [sceneBanner("scenario-school-fair", null, null), ...partsStep(q, s, c, { style: "approach", withNotSure: true })],
+    Q08: (q, s, c) => partsStep(q, s, c, { art: (o) => `worth-${o.id}`, withNotSure: true }),
+    Q09: (q, s, c) => partsStep(q, s, c, { art: (o, part) => (part.key === "area" ? `area-${o.id}` : null), withNotSure: true }),
+    Q11: avoidStep,
+  };
+  if (id === "Q12") return peopleStep(question, st, ctx);
+  if (id === "FU-ASPIRE") return inspireStep(question, st, ctx);
+  if (id === "JX-FIELDS") return fieldsStep(question, st, ctx);
+  if (id === "JX-SCENARIO") return scenarioStep(question, st, ctx);
+  if (id === "Q14") return combinationStep(question, st, ctx);
+  if (id === "Q13") return streamStep(question, st, ctx);
+  // A clarification of a card question (Q02, Q03) keeps that question's cards. Q05 is open.
+  return steps[base]?.(question, st, ctx) ?? null;
+}
+
+// "Not sure yet", as a choice inside the cards rather than a separate chip.
+function notSureCard(st, ctx, label = "Not sure yet") {
+  return pressButton("jr-card jr-card--plain", "unsure", st.unsure === true, () => { st.unsure = !st.unsure; ctx.refresh(); },
+    el("span", "jr-card__body", el("span", "jr-card__label", label)), el("span", "jr-card__tick", "✓"));
+}
+
+// Any question with an answer key: one block of choices for each part.
+function partsStep(question, st, ctx, { style = "chips", art = () => null, withNotSure = false } = {}) {
+  return question.parts.map((part, n) => {
+    const notSure = withNotSure && n === 0 ? [notSureCard(st, ctx)] : [];
+    const chosen = listFor(st, part.key);
+    const pick = (o) => () => { if (!toggleIn(chosen, o.id, part.max, exclusiveIds(part))) ctx.over(part.max); ctx.refresh(); };
+    const withArt = part.options.some((o) => art(o, part));
+    const title = part.label ?? (style === "segments" ? null : part.max > 1 ? `Choose up to ${part.max}` : "Choose one");
+    if (withArt) {
+      return group(title, "jr-grid", ...part.options.map((o) => (art(o, part)
+        ? pickCard({ k: `${part.key}-${o.id}`, label: o.label, art: art(o, part), pressed: chosen.includes(o.id), run: pick(o) })
+        : pickCard({ k: `${part.key}-${o.id}`, label: o.label, pressed: chosen.includes(o.id), run: pick(o), className: "jr-card--plain" }))), ...notSure);
+    }
+    const className = style === "segments" ? "jr-seg" : style === "approach" ? "jr-list" : "jr-chips";
+    return group(title, className, ...part.options.map((o) => chip(`${part.key}-${o.id}`, o.label, chosen.includes(o.id), pick(o), style === "approach" ? "jr-chip--wide" : "")),
+      ...(notSure.length ? [chip("unsure", "Not sure yet", st.unsure === true, () => { st.unsure = !st.unsure; ctx.refresh(); }, "jr-chip--wide jr-chip--quiet")] : []));
+  });
+}
+
+function hobbyStep(question, st, ctx) {
+  const j = J();
+  const chosen = (st.journey.hobbies ??= []);
+  const pick = (h) => () => { if (!toggleIn(chosen, h, j.MAX_HOBBIES, ["rest"])) ctx.over(j.MAX_HOBBIES); ctx.refresh(); };
+  return [
+    group(`Choose up to ${j.MAX_HOBBIES}`, "jr-grid", ...j.HOBBIES.map((h) => pickCard({ k: `hobby-${h.id}`, label: h.label, hint: h.hint, art: h.art, pressed: chosen.includes(h.id), run: pick(h.id) })),
+      pickCard({ k: "hobby-rest", label: j.HOBBY_NONE.label, art: "hobby-rest", pressed: chosen.includes("rest"), run: pick("rest") }), notSureCard(st, ctx)),
+    el("p", "jr-note", "Something else? Tell us below."),
+  ];
+}
+
+function tryStep(question, st, ctx) {
+  const tries = listFor(st, "try"), skips = listFor(st, "skip");
+  const [tryMax, skipMax] = [partOf(question, "try").max, partOf(question, "skip").max];
+  const flip = (id, into, other, max) => () => {
+    const i = other.indexOf(id);
+    if (i >= 0) other.splice(i, 1);
+    if (!toggleIn(into, id, max)) ctx.over(max);
+    ctx.refresh();
+  };
+  return [group(`Up to ${tryMax} you would try, and up to ${skipMax} you would skip`, "jr-grid",
+    ...optionsOf(question, "try").map((o) => twoWayCard({ k: `act-${o.id}`, label: o.label, art: J().ACTIVITY_ART[o.id], choices: [
+      { id: "try", label: "I'd try", pressed: tries.includes(o.id), run: flip(o.id, tries, skips, tryMax) },
+      { id: "skip", label: "Skip", pressed: skips.includes(o.id), run: flip(o.id, skips, tries, skipMax) },
+    ] })), notSureCard(st, ctx))];
+}
+
+function peopleStep(question, st, ctx) {
+  const j = J();
+  const people = listFor(st, "people"), who = listFor(st, "who");
+  const pickPerson = (id) => () => {
+    if (who.includes("nobody")) who.splice(who.indexOf("nobody"), 1);
+    if (!toggleIn(people, id, j.MAX_PERSONALITIES, ["dont_know"])) ctx.over(j.MAX_PERSONALITIES);
+    ctx.refresh();
+  };
+  const cards = j.PERSONALITIES.map((p) => pickCard({
+    k: `person-${p.id}`, label: p.name, hint: p.role, top: portrait(p), pressed: people.includes(p.id), run: pickPerson(p.id), className: "jr-card--person",
+    more: [el("span", "jr-card__text", p.bio), el("span", "jr-card__text", el("strong", "", "Known for: "), p.knownFor),
+      ...(V().PEOPLE[p.id]?.credit ? [el("span", "jr-card__credit", V().PEOPLE[p.id].credit)] : [])],
+  }));
+  const nobody = pickCard({ k: "who-nobody", label: "No one in particular", pressed: who.includes("nobody"), className: "jr-card--plain",
+    run: () => { toggleIn(who, "nobody", 2, ["nobody"]); if (who.includes("nobody")) people.splice(0, people.length); ctx.refresh(); } });
+  const unknown = pickCard({ k: "people-dont_know", label: "I don't know these people", pressed: people.includes("dont_know"), className: "jr-card--plain", run: pickPerson("dont_know") });
+  return [
+    group(`Choose up to ${j.MAX_PERSONALITIES} people, or none`, "jr-grid jr-grid--people", ...cards, unknown, nobody),
+    el("p", "jr-note", "Someone else, or a profession you imagine? Tell us below. Choosing someone says what inspires you, not what you should study."),
+  ];
+}
+
+// Cards only for the people on the cards: seven fixed reasons and "something similar?". For anyone
+// the student typed, the follow-up is answered in words.
+function inspireStep(question, st, ctx) {
+  const art = Object.fromEntries(J().MOTIVATION_CARDS.map((m) => [m.quality, m]));
+  const admire = partOf(question, "admire");
+  if (!admire || !admire.options.length || !admire.options.every((o) => art[o.id])) return null;
+  return ["admire", "similar"].map((key) => partOf(question, key)).filter(Boolean).map((part) => {
+    const chosen = listFor(st, part.key);
+    const pick = (o) => () => { if (!toggleIn(chosen, o.id, part.max, exclusiveIds(part))) ctx.over(part.max); ctx.refresh(); };
+    if (part.key === "admire") return group(part.label, "jr-grid jr-grid--small", ...part.options.map((o) => pickCard({ k: `admire-${o.id}`, label: art[o.id].label, art: art[o.id].art, pressed: chosen.includes(o.id), run: pick(o) })));
+    return group("Would you like to do something similar one day?", "jr-grid jr-grid--small",
+      ...part.options.map((o) => pickCard({ k: `${part.key}-${o.id}`, label: o.label, pressed: chosen.includes(o.id), run: pick(o), className: "jr-card--plain" })));
+  }).concat(el("p", "jr-note", "Something else about their journey? Tell us below."));
+}
+
+// Areas to avoid as the same picture cards as Q09. Conditions (blood, public speaking, travel)
+// are read from the student's words, as before.
+function avoidStep(question, st, ctx) {
+  const part = partOf(question, "area");
+  const chosen = listFor(st, "area");
+  const pick = (o) => () => { if (!toggleIn(chosen, o.id, part.max, exclusiveIds(part))) ctx.over(part.max); ctx.refresh(); };
+  return [
+    group(`Areas you would rather avoid (up to ${part.max})`, "jr-grid", ...part.options.map((o) => (o.exclusive
+      ? pickCard({ k: `area-${o.id}`, label: o.label, pressed: chosen.includes(o.id), run: pick(o), className: "jr-card--plain" })
+      : pickCard({ k: `area-${o.id}`, label: o.label, art: `area-${o.id}`, pressed: chosen.includes(o.id), run: pick(o) }))), notSureCard(st, ctx)),
+    el("p", "jr-note", "Anything about the work itself, such as blood, travel or speaking in public? Tell us below."),
+  ];
+}
+
+function fieldsStep(question, st, ctx) {
+  const j = J();
+  const fields = (st.journey.fields ??= []);
+  const lenses = (st.journey.lenses ??= {});
+  const depth = (st.journey.depth ??= {});
+  const pick = (id) => () => { if (!toggleIn(fields, id, j.MAX_FIELDS)) ctx.over(j.MAX_FIELDS); if (!fields.includes(id)) { delete lenses[id]; delete depth[id]; } ctx.refresh(); };
+  const groups = j.FIELD_GROUPS.map((g) => group(g.title, "jr-grid jr-grid--fields",
+    ...j.FIELDS.filter((f) => f.group === g.id).map((f) => pickCard({ k: `field-${f.id}`, label: f.label, hint: f.about, art: f.art, pressed: fields.includes(f.id), run: pick(f.id) }))));
+  // The bridge: for each chosen field, what draws the student to it.
+  const details = fields.map((id) => {
+    const f = j.FIELD_BY_ID.get(id);
+    const lensChips = j.LENS_IDS.map((l) => chip(`lens-${id}-${l}`, f.lenses[l].label, lenses[id] === l, () => { lenses[id] = lenses[id] === l ? undefined : l; if (lenses[id] !== "technology") delete depth[id]; ctx.refresh(); }));
+    const depthChips = lenses[id] === "technology" ? [group("Which part of it?", "jr-chips jr-chips--inner",
+      ...Object.entries(j.TECH_DEPTH).map(([d, x]) => chip(`depth-${id}-${d}`, x.label, depth[id] === d, () => { depth[id] = depth[id] === d ? undefined : d; ctx.refresh(); })))] : [];
+    return el("div", "jr-detail",
+      el("h5", "jr-detail__title", `${f.label}: what draws you to it?`),
+      el("p", "jr-detail__facts", el("strong", "", "For example: "), f.example, " ", el("strong", "", "People work on: "), f.problems),
+      group(null, "jr-chips", ...lensChips), ...depthChips);
+  });
+  return [el("p", "jr-note", `Choose up to ${j.MAX_FIELDS}. It is fine if some are new to you.`), ...groups,
+    group(null, "jr-grid", notSureCard(st, ctx, "None of these, or not sure yet")), ...details];
+}
+
+function sceneBanner(art, title, story) {
+  return el("figure", "jr-scene", artImage(art, V().SCENE_ALT[art] ?? "", "jr-art jr-art--wide"),
+    ...(title ? [el("figcaption", "", el("strong", "", title), story ? el("span", "", story) : "")] : []));
+}
+
+function scenarioStep(question, st, ctx) {
+  const j = J();
+  const choices = (st.journey.choices ??= []);
+  const ids = [question.scenarioId, ...(st.open.second && question.secondScenarioId ? [question.secondScenarioId] : [])];
+  const blocks = ids.map((sid, n) => {
+    const s = j.SCENARIO_BY_ID.get(sid);
+    const mine = choices.find((c) => c.scenarioId === sid);
+    const choose = (a) => () => {
+      if (mine?.approach === a.id) choices.splice(choices.indexOf(mine), 1);
+      else if (mine) Object.assign(mine, { approach: a.id, reason: null });
+      else choices.push({ scenarioId: sid, approach: a.id, reason: null });
+      ctx.refresh();
+    };
+    const why = mine ? [group("What made you choose this approach?", "jr-chips",
+      ...Object.entries(j.APPROACH_REASONS).map(([r, label]) => chip(`why-${sid}-${r}`, label, mine.reason === r, () => { mine.reason = mine.reason === r ? null : r; ctx.refresh(); })))] : [];
+    return el("div", "jr-challenge",
+      sceneBanner(s.art, n === 0 ? s.title : `Another challenge: ${s.title}`, n === 0 ? null : s.story),
+      group("Choose the approach you would enjoy most", "jr-list", ...s.approaches.map((a) => chip(`way-${sid}-${a.id}`, a.label, mine?.approach === a.id, choose(a), "jr-chip--wide"))),
+      ...why);
+  });
+  const more = question.secondScenarioId && !st.open.second && choices.length
+    ? [chip("second", "Try another challenge (optional)", false, () => { st.open.second = true; ctx.refresh(); }, "jr-chip--quiet")] : [];
+  const notSure = choices.length ? [] : [chip("unsure", "Not sure yet", st.unsure === true, () => { st.unsure = !st.unsure; ctx.refresh(); }, "jr-chip--wide jr-chip--quiet")];
+  return [...blocks, ...notSure, ...more];
+}
+
+function subjectStep(question, st, ctx) {
+  const j = J();
+  const like = listFor(st, "like"), dislike = listFor(st, "dislike");
+  const [likeMax, dislikeMax] = [partOf(question, "like").max, partOf(question, "dislike").max];
+  const learning = (st.journey.learning ??= []);
+  const flip = (id, into, other, max) => () => { const i = other.indexOf(id); if (i >= 0) other.splice(i, 1); if (!toggleIn(into, id, max)) ctx.over(max); ctx.refresh(); };
+  return [
+    group(`Up to ${likeMax} you enjoy, and up to ${dislikeMax} that are not for you`, "jr-grid",
+      ...optionsOf(question, "like").map((o) => twoWayCard({ k: `subj-${o.id}`, label: o.label, hint: j.SUBJECT_CARDS[o.id]?.topics.join(" · "), art: j.SUBJECT_CARDS[o.id]?.art, choices: [
+        { id: "like", label: "I enjoy", pressed: like.includes(o.id), run: flip(o.id, like, dislike, likeMax) },
+        { id: "dislike", label: "Not for me", pressed: dislike.includes(o.id), run: flip(o.id, dislike, like, dislikeMax) },
+      ] }))),
+    group(`How do you most like to learn? Choose up to ${j.MAX_LEARNING_WAYS}`, "jr-chips",
+      ...Object.entries(j.LEARNING_WAYS).map(([w, label]) => chip(`learn-${w}`, label, learning.includes(w), () => { if (!toggleIn(learning, w, j.MAX_LEARNING_WAYS)) ctx.over(j.MAX_LEARNING_WAYS); ctx.refresh(); }))),
+  ];
+}
+
+function comfortStep(question, st, ctx) {
+  const j = J();
+  const easy = listFor(st, "comfortable"), effort = listFor(st, "effort");
+  const [easyMax, effortMax] = [partOf(question, "comfortable").max, partOf(question, "effort").max];
+  const flip = (id, into, other, max) => () => { const i = other.indexOf(id); if (i >= 0) other.splice(i, 1); if (!toggleIn(into, id, max)) ctx.over(max); ctx.refresh(); };
+  return [
+    group(`Up to ${easyMax} that feel comfortable, and up to ${effortMax} that take effort`, "jr-rows",
+      ...optionsOf(question, "comfortable").map((o) => el("div", "jr-row", el("span", "jr-row__label", o.label),
+        chip(`easy-${o.id}`, "Comfortable", easy.includes(o.id), flip(o.id, easy, effort, easyMax), "jr-chip--yes"),
+        chip(`effort-${o.id}`, "Takes effort", effort.includes(o.id), flip(o.id, effort, easy, effortMax), "jr-chip--no")))),
+    group("When a subject gets hard, what do you usually do?", "jr-chips",
+      ...Object.entries(j.DIFFICULTY_RESPONSES).map(([d, label]) => chip(`hard-${d}`, label, st.journey.difficulty === d, () => { st.journey.difficulty = st.journey.difficulty === d ? null : d; ctx.refresh(); }))),
+    el("p", "jr-note", "Finding a subject hard now is normal. It does not rule anything out."),
+  ];
+}
+
+const SUBJECT_VIEW_CYCLE = [null, "like", "curious", "dislike"];
+const SUBJECT_VIEW_LABEL = { like: "Enjoy", curious: "Curious", dislike: "Rather not" };
+
+function combinationStep(question, st, ctx) {
+  const j = J();
+  const combos = (st.journey.combinations ??= {});
+  const views = (st.parts.views ??= {});
+  const setCombo = (id, v) => () => { combos[id] = combos[id] === v ? undefined : v; ctx.refresh(); };
+  const { STREAM_COMBINATIONS: groups, CLASS12_SUBJECTS: names, STREAM_LABELS: labels, COMBINATION_NOTE: note } = interviewEngine;
+  const seen = new Set();
+  const subjectGroups = Object.entries(groups).map(([stream, c]) => {
+    const ids = [...c.core, ...(c.chooseFrom ?? []), ...c.optional].filter((x) => !seen.has(x) && seen.add(x));
+    return group(labels[stream], "jr-chips jr-chips--subjects", ...ids.map((x) => {
+      const view = views[x] ?? null;
+      const label = view ? `${names[x]}: ${SUBJECT_VIEW_LABEL[view]}` : names[x];
+      return chip(`view-${x}`, label, !!view, () => {
+        const next = SUBJECT_VIEW_CYCLE[(SUBJECT_VIEW_CYCLE.indexOf(view) + 1) % SUBJECT_VIEW_CYCLE.length];
+        if (next) views[x] = next; else delete views[x];
+        ctx.refresh();
+      }, view ? `jr-chip--${view}` : "");
+    }));
+  });
+  return [
+    group("Subject combinations you could take after Class 10", "jr-grid jr-grid--combos",
+      ...j.COMBINATION_CARDS.map((c) => twoWayCard({ k: `combo-${c.id}`, label: c.label, hint: `${c.subjects}. ${c.note}`, art: c.art, choices: [
+        { id: "explore", label: "I'd explore this", pressed: combos[c.id] === "explore", run: setCombo(c.id, "explore") },
+        { id: "not_for_me", label: "Not for me", pressed: combos[c.id] === "not_for_me", run: setCombo(c.id, "not_for_me") },
+      ] }))),
+    el("p", "jr-note", "Tap a subject once if you would enjoy it, twice if you are curious, three times if you would rather not take it."),
+    ...subjectGroups,
+    el("p", "jr-note", note),
+  ];
+}
+
+const STREAM_ART = { PCM: "combo-pcm", PCB: "combo-pcb", SCIENCE: "combo-pcmb", COMMERCE: "combo-commerce", ARTS: "combo-arts" };
+function streamStep(question, st, ctx) {
+  const j = J();
+  const want = listFor(st, "want"), family = listFor(st, "family");
+  return [
+    group("Which stream are you leaning towards? Choose up to 2", "jr-grid jr-grid--small",
+      ...Object.entries(j.STREAM_CHOICES).map(([id, label]) => pickCard({ k: `want-${id}`, label, art: STREAM_ART[id], pressed: want.includes(id), className: STREAM_ART[id] ? "" : "jr-card--plain",
+        run: () => { if (!toggleIn(want, id, 2, ["UNDECIDED"])) ctx.over(2); ctx.refresh(); } }))),
+    group("Is anyone at home hoping you choose a particular stream?", "jr-seg",
+      ...Object.entries(j.FAMILY_CHOICES).map(([id, label]) => chip(`family-${id}`, label, family.includes(id), () => { if (!toggleIn(family, id, 2, ["NONE"])) ctx.over(2); ctx.refresh(); }))),
+    el("p", "jr-note", "What your family hopes for is kept apart from what you want yourself. Tell us why below, if you like."),
+  ];
+}
+
+// ---- Sending an answer ----
+
+// What the panel holds, as the engine expects it, and the words to show in the student's bubble.
+function answerFrom(question, st) {
+  const j = J();
+  const base = question.answersAs ?? question.id;
+  const said = [];
+  const labelOf = (key, id) => optionsOf(question, key).find((o) => o.id === id)?.label ?? id;
+  if (base === "Q01") {
+    const a = j.hobbyAnswer(st.journey.hobbies ?? []);
+    for (const h of st.journey.hobbies ?? []) said.push(h === "rest" ? j.HOBBY_NONE.label : j.HOBBIES.find((x) => x.id === h).label);
+    return { any: said.length > 0, selected: a.pick.length ? { pick: a.pick } : undefined, words: a.words, journey: { hobbies: a.hobbies }, said };
+  }
+  if (question.isJourney) {
+    if (question.cards === "fields") {
+      for (const f of st.journey.fields ?? []) {
+        const field = j.FIELD_BY_ID.get(f);
+        const lens = st.journey.lenses?.[f];
+        said.push(lens ? `${field.label} (${field.lenses[lens].label.toLowerCase()})` : field.label);
+      }
+      return { any: said.length > 0, journey: { fields: st.journey.fields ?? [], lenses: st.journey.lenses ?? {}, depth: st.journey.depth ?? {} }, said };
+    }
+    for (const c of st.journey.choices ?? []) {
+      const s = j.SCENARIO_BY_ID.get(c.scenarioId);
+      said.push(`${s.approaches.find((a) => a.id === c.approach).label}${c.reason ? ` (${j.APPROACH_REASONS[c.reason].toLowerCase()})` : ""}`);
+    }
+    return { any: said.length > 0, journey: { choices: st.journey.choices ?? [] }, said };
+  }
+  const selected = {};
+  if (question.id === "Q13") {
+    if (st.parts.want?.length) { selected.want = st.parts.want; said.push(...st.parts.want.map((x) => j.STREAM_CHOICES[x])); }
+    if (st.parts.family?.length) { selected.family = st.parts.family; said.push(...st.parts.family.map((x) => (x === "NONE" ? j.FAMILY_CHOICES.NONE : `Family hopes: ${j.FAMILY_CHOICES[x]}`))); }
+  } else if (question.id === "Q14") {
+    const views = Object.entries(st.parts.views ?? {});
+    if (views.length) { selected.views = Object.fromEntries(views); said.push(...views.map(([x, v]) => `${interviewEngine.CLASS12_SUBJECTS[x]}: ${SUBJECT_VIEW_LABEL[v].toLowerCase()}`)); }
+    for (const [c, v] of Object.entries(st.journey.combinations ?? {})) if (v) said.push(`${j.COMBINATION_CARDS.find((x) => x.id === c).label}: ${j.COMBINATION_VIEWS[v].toLowerCase()}`);
+  } else {
+    for (const part of question.parts ?? []) {
+      const chosen = st.parts[part.key] ?? [];
+      if (!chosen.length) continue;
+      selected[part.key] = [...chosen];
+      const prefix = { skip: "Skip: ", dislike: "Not for me: ", effort: "Takes effort: ", comfortable: "Comfortable: " }[part.key] ?? "";
+      said.push(...chosen.map((x) => `${prefix}${labelOf(part.key, x)}`));
+    }
+  }
+  for (const w of st.journey.learning ?? []) said.push(`Learning by ${j.LEARNING_WAYS[w].toLowerCase()}`);
+  if (st.journey.difficulty) said.push(j.DIFFICULTY_RESPONSES[st.journey.difficulty]);
+  const extrasOnly = !Object.keys(selected).length;
+  return {
+    any: said.length > 0, selected: extrasOnly ? undefined : selected, words: "",
+    journey: { learning: st.journey.learning, difficulty: st.journey.difficulty, combinations: st.journey.combinations },
+    said, extrasOnly,
+  };
+}
+
+// The only way an answer enters the interview: what the student tapped and what they chose to
+// send in their own words, typed or spoken.
+async function submitStep(typed = "") {
   const question = interview?.current();
-  if (!question || interviewBusy || S.convDone || !text.trim()) return;
-  addUserMsg(text);
+  if (!question || !journeyStep || journeyStep.question !== question || interviewBusy || S.convDone) return;
+  const built = journeyStep.panel ? answerFrom(question, journeyStep.st) : { any: false, said: [] };
+  // "Not sure yet" counts only when nothing else was chosen or typed.
+  const unsure = journeyStep.st.unsure === true && !built.any && !typed.trim();
+  const text = [typed.trim(), built.words].filter(Boolean).join(" and ");
+  if (!unsure && !built.any && !text) {
+    journeyStep.panel?.querySelector(".jr-limit")?.replaceChildren("Choose a card, tell us in your own words, or choose \"Not sure yet\".");
+    return;
+  }
+  addUserMsg(unsure ? "I'm not sure" : [built.said.join(", "), typed.trim()].filter(Boolean).join(". "));
 
-  // An AI reading, if one is available. Without one, or if it fails, the rules read the answer,
-  // so a failure never invents or loses an answer. An answer that may show distress is never sent.
+  // An AI reading of their own words, only when they did not tap: a tap already says what it means.
+  // Without one, or if it fails, the rules read the answer. An answer that may show distress is never sent.
   let interpretation;
-  if (conversationAdapter?.interpret && !interviewEngine.needsSupport(text)) {
+  const readsWords = text && (!built.any || built.extrasOnly) && !question.isJourney;
+  if (readsWords && conversationAdapter?.interpret && !interviewEngine.needsSupport(text)) {
     interviewBusy = true;
     setLock(true); setTyping(true);
     ({ interpretation } = await interviewEngine.interpretAnswer(conversationAdapter, question, text));
     setTyping(false);
     interviewBusy = false;
   }
-  const result = interview.answer({ text, interpretation });
+  const selected = unsure ? { unsure: true } : built.extrasOnly ? undefined : built.selected;
+  let result = interview.answer({ selected, text: unsure ? "" : text, interpretation, journey: built.journey });
+  // Only the extra parts were tapped (how they learn, say): keep those, and say the rest was not sure.
+  if (result.type === "empty") result = interview.answer({ selected: { unsure: true }, journey: built.journey });
   if (result.type === "support") { // fixed message; the answer is not kept
     setLock(false);
     addAIMsg(interviewEngine.SUPPORT_MESSAGE);
     return;
   }
+  journeyStep.wrap?.remove();
+  journeyStep = null;
   document.getElementById("chatOptions").replaceChildren();
   await askNextQuestion();
+}
+
+// Typed or spoken words sent from the text box. Whatever is tapped on the cards goes with them.
+async function submitInterviewAnswer({ text = "" }) {
+  if (!text.trim()) return;
+  await submitStep(text);
 }
 
 function showInterviewSummary() {
@@ -815,7 +1340,8 @@ function showInterviewSummary() {
   S.careerProfile = result.profile;   // the reasoning activity adds to this; cards will use it later
   S.ruledOut = result.ruledOut;
   setLock(true);
-  document.getElementById("convProgress").textContent = "Discovery conversation complete";
+  showSectionProgress({ number: 0, about: 0, sectionIndex: J().SECTIONS.length });
+  lastSection = null;
 
   const next = el("button", "chip chip-send", "Continue to the next activity");
   next.id = "btnInterviewContinue";
@@ -839,11 +1365,20 @@ function showInterviewSummary() {
   const card = feed.appendChild(el("div", "interview-summary",
     el("h3", "", "What you shared with me"),
     ...result.summary.shared.flatMap(({ title, items }) => [el("h4", "", title), list(items)]),
+    // What the six sections showed together (public/engine/journey-evidence.mjs). Never scored.
+    ...connectionsBlock(result.journey),
     el("h4", "", "What is still open"),
     list(result.summary.unclear),
     el("p", "", "This is a summary, not a result or a recommendation. People change, and so can this.")));
   document.getElementById("chatOptions").replaceChildren(el("div", "chip-row chip-actions", change, next));
   feed.scrollTop = card.offsetTop - feed.offsetTop; // start reading from the top
+}
+
+function connectionsBlock(layer) {
+  if (!layer) return [];
+  const lines = [...layer.connections.map((c) => c.text), ...layer.bridges.map((b) => b.text)];
+  if (!lines.length && layer.note) lines.push(layer.note);
+  return lines.length ? [el("h4", "", "Connections across the conversation"), el("ul", "", ...lines.map((line) => el("li", "", line)))] : [];
 }
 
 function setInputState(locked) {
@@ -852,7 +1387,7 @@ function setInputState(locked) {
   if (mode === 'chat') {
     const ta      = document.getElementById('chatTA');
     const sendBtn = document.getElementById('sendBtn');
-    if (ta)      { ta.disabled = false; if (!locked) ta.placeholder = 'Type your response\u2026'; }
+    if (ta)      { ta.disabled = false; if (!locked) ta.placeholder = INPUT_PLACEHOLDER; }
     if (sendBtn) sendBtn.disabled = false;
     return;
   }
@@ -869,7 +1404,7 @@ function setInputState(locked) {
     if (micStatus) { micStatus.textContent = 'AI is speaking\u2026'; micStatus.classList.add('is-speaking'); }
   } else {
     if (micBtn)    micBtn.disabled    = false;
-    if (hybTA)   { hybTA.disabled     = false; hybTA.placeholder   = 'Type your response\u2026'; }
+    if (hybTA)   { hybTA.disabled     = false; hybTA.placeholder   = INPUT_PLACEHOLDER; }
     if (hybSend)   hybSend.disabled   = false;
     if (micStatus) { micStatus.textContent = 'Tap mic to answer'; micStatus.classList.remove('is-speaking'); }
   }
@@ -914,7 +1449,7 @@ function addAIMsg(text) {
   if (S.convMode === 'chat') {
     const ta = document.getElementById('chatTA');
     const sb = document.getElementById('sendBtn');
-    if (ta) { ta.disabled = false; ta.placeholder = 'Type your response\u2026'; }
+    if (ta) { ta.disabled = false; ta.placeholder = INPUT_PLACEHOLDER; }
     if (sb) sb.disabled = false;
   }
 }
@@ -930,13 +1465,13 @@ function setLock(v) {
   if (S.convMode === 'chat') {
     const ta  = document.getElementById("chatTA");
     const btn = document.getElementById("sendBtn");
-    if (ta)  { ta.disabled  = v; if (!v) ta.placeholder = 'Type your response\u2026'; }
+    if (ta)  { ta.disabled  = v; if (!v) ta.placeholder = INPUT_PLACEHOLDER; }
     if (btn) btn.disabled   = v;
   } else {
     const hta  = document.getElementById("hybridTA");
     const hbtn = document.getElementById("hybridSendBtn");
     const mb   = document.getElementById("micBtn");
-    if (hta)  { hta.disabled  = v; if (!v) hta.placeholder = 'Type your response\u2026'; }
+    if (hta)  { hta.disabled  = v; if (!v) hta.placeholder = INPUT_PLACEHOLDER; }
     if (hbtn) hbtn.disabled   = v;
     if (mb)   mb.disabled     = v;
   }
@@ -1284,15 +1819,41 @@ function changeChoices() {
 ═══════════════════════════════════════════════════════════ */
 let careerReport = null;
 
-function showReport() {
+// The outlook for each chosen career comes from the server (which alone calls the AI) and is
+// checked again here. Only career IDs are sent, never anything about the student. Without a reply in
+// time, the checked local text is used, so the report is never blocked.
+const OUTLOOK_WAIT_MS = 15000;
+async function fetchOutlook(careerIds) {
+  if (!careerIds?.length || conversationAdapter?.name !== "server") return {};
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OUTLOOK_WAIT_MS);
+  try {
+    const reply = await sendToConversationServer({ action: "outlook", request: { careerIds } }, { signal: controller.signal });
+    const list = Array.isArray(reply?.outlook) ? reply.outlook : [];
+    return Object.fromEntries(list.filter((o) => careerIds.includes(o?.careerId) && o.outlook && typeof o.outlook === "object").map((o) => [o.careerId, o.outlook]));
+  } catch {
+    return {}; // the local outlook is used instead
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let reportRequest = 0;
+async function showReport() {
   revealSection("sec-report");
   markActive("report");
   const body = document.getElementById("reportBody");
   const actions = document.getElementById("reportActions");
-  document.getElementById("reportStatus").textContent = "";
+  const status = document.getElementById("reportStatus");
+  const request = ++reportRequest; // a newer report request makes an older one give up
+  actions.classList.add("hidden");
+  status.textContent = "";
+  body.replaceChildren(el("p", "report-soft report-loading", "Writing your career outlook…"));
+  const outlook = S.careerProfile ? await fetchOutlook(S.rankedCareerIds) : {};
+  if (request !== reportRequest) return;
   try {
     careerReport = interviewEngine.buildReport({
-      profile: S.careerProfile, ruledOut: S.ruledOut, picks: S.rankedCareerIds,
+      profile: S.careerProfile, ruledOut: S.ruledOut, picks: S.rankedCareerIds, outlook,
     });
     body.replaceChildren(...reportNodes(careerReport));
   } catch (err) {
@@ -1344,12 +1905,18 @@ function reportNodes(report) {
       el("div", "verdict-main",
         el("div", "",
           el("p", "verdict-direction", v.direction), el("p", "verdict-badge", v.badge),
-          el("p", "verdict-summary", v.summary), el("p", "report-soft", v.meaning), el("p", "", v.preference)),
-        el("div", "", el("h5", "", v.reasonsTitle), listOf("verdict-reasons", v.reasons))),
-      ...(v.cautions.length ? [el("div", "verdict-also", el("h5", "", v.cautionsTitle), listOf("verdict-reasons", v.cautions))] : []),
-      ...(v.limitations.length ? [el("div", "verdict-also", el("h5", "", v.limitationsTitle), listOf("verdict-reasons", v.limitations))] : [])),
+          el("p", "verdict-summary", v.subjects), el("p", "report-soft", v.meaning), el("p", "", v.preference),
+          ...textIf("p", "verdict-alt", v.also)),
+        el("div", "", el("h5", "", v.reasonsTitle), listOf("verdict-reasons", v.reasons),
+          ...(v.cautions.length ? [el("h5", "", v.cautionsTitle), listOf("verdict-reasons", v.cautions)] : [])))),
     charts: (c) => section(c.id, c.title, "report-section--plain", el("div", "report-charts", ...c.charts.map(chartNode))),
     aptitude: (a) => section(a.id, a.title, "", aptitudeChart(a), el("p", "report-soft", a.note)),
+    outlook: (o) => section(o.id, o.title, "report-section--plain", el("p", "report-soft", o.intro),
+      el("div", "report-outlook", ...o.cards.map(outlookCard),
+        el("div", "report-outlook-note",
+          ...(o.common.length ? [el("h5", "", o.commonTitle), listOf("verdict-reasons", o.common)] : []),
+          ...(o.also.length ? [el("h5", "", o.alsoTitle), ...o.also.map((x) => labelled(interviewEngine.alsoLine(x)))] : []),
+          el("p", "report-soft", o.note)))),
     careers: (c) => section(c.id, c.title, "report-section--plain",
       el("div", "report-chosen", el("h5", "", c.chosenTitle), el("p", "report-soft", c.chosenIntro),
         el("ul", "report-chosen-list", ...c.chosen.map((x) => { const li = el("li", "", el("strong", "", `${x.place}. ${x.title}`), el("span", "report-soft", x.statusLabel)); li.dataset.career = x.id; return li; }))),
@@ -1360,11 +1927,28 @@ function reportNodes(report) {
       el("ol", "report-steps", ...s.items.map((step) => el("li", "", el("h5", "", step.title), el("p", "", step.text))))),
   };
   return report.pages.map((page, i) => el("article", "report-sheet",
-    i === 0
-      ? el("header", "report-header", el("p", "report-brand", report.brand), el("h3", "report-title", report.title), el("p", "", report.intro), el("p", "report-page-title", page.title))
-      : el("h3", "report-title report-title--second", page.title),
+    ...(i === 0
+      ? [el("header", "report-header", el("p", "report-brand", report.brand), el("h3", "report-title", report.title), el("p", "", report.intro), el("p", "report-page-title", page.title))]
+      : textIf("h3", "report-title report-title--second", page.title)),
     ...page.sections.map((s) => draw[s.kind](s)),
     ...(i === report.pages.length - 1 ? [el("p", "report-soft", report.disclaimer)] : [])));
+}
+
+// "Label: text", with the label in bold, as in the PDF.
+function labelled(line) {
+  if (typeof line === "string") return el("p", "", line);
+  const [label, rest] = interviewEngine.splitLabel(line);
+  return el("p", "labelled", el("strong", "", label), el("span", "", rest));
+}
+
+// One of the five career cards on page 2: the same lines, in the same order, as the PDF.
+function outlookCard(career) {
+  const [choiceArea, title, fit, overview, ...rest] = interviewEngine.cardText(career);
+  const card = el("article", `report-career report-outlook-card ${areaClass(career)}`,
+    el("p", "report-soft outlook-choice", choiceArea), el("h5", "", title), el("p", "report-career-reason", fit),
+    el("p", "", overview), ...rest.map(labelled));
+  card.dataset.career = career.id;
+  return card;
 }
 
 // A detailed career card: the same lines, in the same order, as the PDF.
@@ -1708,7 +2292,7 @@ document.addEventListener("DOMContentLoaded",()=>{
 
       const ta = document.getElementById('chatTA');
       const sb = document.getElementById('sendBtn');
-      if (ta) { ta.disabled = false; ta.placeholder = 'Type your response\u2026'; }
+      if (ta) { ta.disabled = false; ta.placeholder = INPUT_PLACEHOLDER; }
       if (sb) sb.disabled = false;
       if (!opts.silent && ta) ta.focus();
 
@@ -1898,7 +2482,10 @@ function closeAdminDashboard() {
   if (fbApprovedUnsubscribe)  { fbApprovedUnsubscribe();  fbApprovedUnsubscribe  = null; }
   if (fbRejectedUnsubscribe)  { fbRejectedUnsubscribe();  fbRejectedUnsubscribe  = null; }
   if (fbCompletedUnsubscribe) { fbCompletedUnsubscribe(); fbCompletedUnsubscribe = null; }
+  if (fbAccessUnsubscribe)    { fbAccessUnsubscribe();    fbAccessUnsubscribe    = null; }
   _adminUid = null;
+  _accessSetting = null;
+  showAccessSetting();
   _adminSessions = [];
   _approvedDocs = [];
   _rejectedDocs = [];
@@ -1983,6 +2570,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   btnSubmit.addEventListener("click", tryLogin);
+  document.getElementById("allowAllToggle")?.addEventListener("change", (e) => changeAccessSetting(e.currentTarget));
   document.getElementById("adminPass").addEventListener("keydown", e => {
     if (e.key === "Enter") tryLogin();
   });
@@ -2301,7 +2889,73 @@ function requestDetails(req, className) {
 function requestInfo(req) {
   return el("div", "adm-req-info",
     el("div", "adm-req-name", plain(req.name) || "—"),
-    el("div", "adm-req-meta", `${plain(req.city) || "—"} · Age ${plain(req.age) || "—"}`));
+    el("div", "adm-req-meta", `${plain(req.city) || "—"} · Age ${plain(req.age) || "—"}`,
+      // Admitted while "Allow all students" was on. Still pending: an admin can approve or reject.
+      ...(req.autoAdmitted === true && req.status === "pending" ? [el("span", "adm-req-auto", "Admitted automatically")] : [])));
+}
+
+/* ═══ "ALLOW ALL STUDENTS" (settings/access) ══════════════
+   One global switch, stored in Firestore so it survives restarts and deployments and takes
+   effect without one. Only allowlisted admins can change it: firestore.rules checks that, and
+   that each change records who made it, when, and the next version number. A change is saved in
+   a transaction, so two admins saving at once cannot overwrite each other unseen.
+   Turning it on admits students who verify their phone from then on. It never changes an
+   existing request: students already waiting still need an admin's decision.
+═══════════════════════════════════════════════════════════ */
+let fbAccessUnsubscribe = null;
+let _accessSetting = null; // { allowAll, version } as last read from Firestore
+
+function showAccessSetting(message) {
+  const toggle = document.getElementById("allowAllToggle");
+  const state = document.getElementById("allowAllState");
+  if (!toggle || !state) return;
+  toggle.checked = _accessSetting?.allowAll === true;
+  toggle.disabled = !_accessSetting || !_adminUid;
+  state.textContent = message ?? (!_accessSetting ? "Loading…"
+    : _accessSetting.allowAll ? "On: new students enter without approval."
+    : "Off: each new student waits for your approval.");
+}
+
+function listenAccessSetting() {
+  if (fbAccessUnsubscribe) { fbAccessUnsubscribe(); fbAccessUnsubscribe = null; }
+  _accessSetting = null;
+  showAccessSetting();
+  fbAccessUnsubscribe = fbDb.collection("settings").doc("access").onSnapshot((snap) => {
+    const data = snap.exists ? snap.data() : {};
+    _accessSetting = { allowAll: data.allowAll === true, version: Number.isInteger(data.version) ? data.version : 0 };
+    showAccessSetting();
+  }, (err) => {
+    console.error("Access setting error:", err?.code ?? "unknown");
+    _accessSetting = null;
+    showAccessSetting("Could not load this setting. New students will wait for approval.");
+  });
+}
+
+async function saveAccessSetting(allowAll) {
+  const ref = fbDb.collection("settings").doc("access");
+  await fbDb.runTransaction(async (t) => {
+    const current = await t.get(ref);
+    const version = current.exists && Number.isInteger(current.data().version) ? current.data().version : 0;
+    t.set(ref, { allowAll, updatedAt: firebase.firestore.FieldValue.serverTimestamp(), updatedBy: _adminUid, version: version + 1 });
+  });
+}
+
+async function changeAccessSetting(toggle) {
+  const want = toggle.checked;
+  const sure = confirm(want
+    ? "Turn on \"Allow all students\"?\n\nStudents who verify their phone from now on will enter straight away, without your approval. Students already waiting still need your decision."
+    : "Turn off \"Allow all students\"?\n\nNew students will wait for your approval again. Students already admitted keep their access unless you reject them.");
+  if (!sure || !_adminUid) { showAccessSetting(); return; }
+  toggle.disabled = true;
+  document.getElementById("allowAllState").textContent = "Saving…";
+  try {
+    await saveAccessSetting(want);
+  } catch (err) {
+    console.error("Access setting save error:", err?.code ?? "unknown");
+    showAccessSetting("Could not save the change. Nothing was changed.");
+    return;
+  }
+  showAccessSetting();
 }
 
 function listenPendingRequests() {
@@ -2478,6 +3132,7 @@ function renderPendingCards(requests) {
 
 function renderAdminDashboard() {
   if (!_adminUid || fbAuth.currentUser?.uid !== _adminUid) { closeAdminDashboard(); return; }
+  listenAccessSetting();
   listenPendingRequests();
   listenSessionHistory();
   listenCompletedSessions();

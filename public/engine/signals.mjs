@@ -93,7 +93,7 @@ export const hasAny = (padded, words) => words.some((w) => has(padded, w));
 export function clauses(text) {
   const result = [];
   const subjectPhrases = [["computer science", "computer"], ["social science", "sst"], ["political science", "civics"]];
-  for (const sentence of text.split(/[.;!?\n।]+|\b(?:but|however|lekin|magar)\b/i)) {
+  for (const sentence of text.split(/[.;!?\n।]+|\b(?:but|however|lekin|magar|par|parantu)\b/i)) {
     let direction = 1;
     for (const part of sentence.split(/,|\band\b|\baur\b/i)) {
       let words = normalise(part);
@@ -199,10 +199,12 @@ export function areasFromText(text) {
 }
 
 /** The options a student tapped, checked against the question. Unknown IDs are ignored. */
+// Options are taken in the order the student chose them, so when more are chosen than a part
+// allows, the first ones chosen count, never the ones that happen to come first in the key.
 export function chosenOptions(question, selected = {}) {
   return question.parts.flatMap((part) => {
-    const ids = new Set(Array.isArray(selected?.[part.key]) ? selected[part.key] : []);
-    const chosen = part.options.filter((o) => ids.has(o.id));
+    const ids = [...new Set(Array.isArray(selected?.[part.key]) ? selected[part.key] : [])];
+    const chosen = ids.map((id) => part.options.find((o) => o.id === id)).filter(Boolean);
     const exclusive = chosen.find((o) => o.exclusive);
     return (exclusive ? [exclusive] : chosen.slice(0, part.max)).map((option) => ({ part: part.key, option }));
   });
