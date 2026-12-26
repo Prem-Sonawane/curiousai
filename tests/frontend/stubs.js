@@ -1,6 +1,7 @@
 // Test only. Replaces Firebase and Chart.js, so nothing leaves the computer.
 globalThis.ops = [];
-globalThis.docs = { completedSessions: [], sessionRequests: [], admins: [], settings: [] };
+globalThis.docs = { completedSessions: [], sessionRequests: [], admins: [], settings: [], registrationCounts: [] };
+globalThis.listError = null; // set to make every query .get() fail
 globalThis.readError = null; // set to make every document read fail
 globalThis.writeError = null; // set to make the next document write fail (one-shot when `once`)
 globalThis.written = []; // [path, data] for every write, so tests can see what was stored
@@ -15,15 +16,22 @@ globalThis.confirm = (m) => { ops.push(`confirm ${m}`); return true; };
 
 (() => {
   const collection = (name) => {
-    const query = (status) => ({
-      where: (_field, _op, value) => query(value),
-      orderBy: () => query(status),
-      onSnapshot: (next) => {
-        const rows = docs[name].filter((d) => !status || d.data.status === status);
-        next({ docs: rows.map((d) => ({ id: d.id, data: () => d.data })) });
-        return () => {};
-      },
-    });
+    // Only "==" filters are used by the page.
+    const query = (filters = []) => {
+      const rows = () => docs[name].filter((d) => filters.every(([f, v]) => d.data[f] === v));
+      const snapshot = () => ({ docs: rows().map((d) => ({ id: d.id, data: () => d.data })) });
+      return {
+        where: (field, _op, value) => query([...filters, [field, value]]),
+        orderBy: () => query(filters),
+        limit: () => query(filters),
+        get: async () => {
+          ops.push(`list ${name} ${filters.map(([f, v]) => `${f}==${v}`).join(" ")}`);
+          if (listError) throw listError;
+          return snapshot();
+        },
+        onSnapshot: (next) => { next(snapshot()); return () => {}; },
+      };
+    };
     return {
       ...query(),
       add: async () => { ops.push(`add ${name}`); },
@@ -32,6 +40,7 @@ globalThis.confirm = (m) => { ops.push(`confirm ${m}`); return true; };
           ops.push(`set ${name}/${id}`);
           if (writeError) { const e = writeError; if (e.once) writeError = null; throw e; }
           written.push([`${name}/${id}`, data]);
+          if (name === "sessionRequests" || name === "registrationCounts") { docs[name] = docs[name].filter((d) => d.id !== id); docs[name].push({ id, data }); }
           if (name === "settings") { docs.settings = docs.settings.filter((d) => d.id !== id); docs.settings.push({ id, data }); settingWatchers.forEach((f) => f()); }
         },
         update: async (d) => { ops.push(`update ${name}/${id} ${d.status}`); },

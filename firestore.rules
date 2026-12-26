@@ -60,17 +60,26 @@ service cloud.firestore {
       allow list, delete: if false;
     }
 
-    // ---- Student session requests (document ID = student's uid) ----
+    // ---- Student registrations (sessionRequests) ----
+    // One document per student registration. Several students may share one verified phone
+    // number, and so one Firebase account (uid): each registration has its own random ID,
+    // its own details and its own admin decision. `uid` records the phone account that made it.
+    //   New registrations: ID = 20 random letters and digits, with registrationId = the ID.
+    //   Older registrations: ID = the uid, no registrationId. Kept as they are.
     // A new request is always "pending". While "Allow all students" is on, it may also carry
     // autoAdmitted: true, which lets the student in without an admin's decision. The rules accept
     // that mark only if the setting is on at that moment, and nobody can add or remove it later.
-    function isNewPendingRequest(uid) {
+    function isRegistrationId(id) {
+      return id.matches('^[A-Za-z0-9]{20}$');
+    }
+
+    function isNewPendingRequest(id, extra) {
       let d = request.resource.data;
       let fields = ['uid', 'name', 'age', 'phone', 'email', 'city',
-                    'status', 'createdAt', 'rejectionReason'];
+                    'status', 'createdAt', 'rejectionReason'].concat(extra);
       return d.keys().hasOnly(fields.concat(['autoAdmitted'])) && d.keys().hasAll(fields)
         && (!('autoAdmitted' in d) || (d.autoAdmitted == true && allowAllOn()))
-        && d.uid == uid
+        && d.uid == request.auth.uid
         && d.status == 'pending'
         && d.rejectionReason == ''
         && d.createdAt == request.time
@@ -91,12 +100,49 @@ service cloud.firestore {
         && isText(d.get('rejectionReason', ''), 0, 500);
     }
 
-    match /sessionRequests/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
-      allow list: if isAdmin();
-      allow create: if isOwner(uid) && isNewPendingRequest(uid);
+    // Each new registration must add 1 to the phone account's counter in the same write, so
+    // one verified phone cannot create registrations without limit.
+    function countsRegistration() {
+      let counter = /databases/$(database)/documents/registrationCounts/$(request.auth.uid);
+      return existsAfter(counter) && (
+        exists(counter)
+          ? getAfter(counter).data.count == get(counter).data.count + 1
+          : getAfter(counter).data.count == 1);
+    }
+
+    function ownsRegistration() {
+      return signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    match /sessionRequests/{id} {
+      // The phone account sees only its own registrations, so the page can offer to continue
+      // one. It never sees another phone's. Lists are capped so one read stays small.
+      allow get: if isAdmin() || isOwner(id) || ownsRegistration();
+      allow list: if isAdmin() || (ownsRegistration() && request.query.limit <= 50);
+      allow create: if signedIn() && (
+        (isRegistrationId(id) && isNewPendingRequest(id, ['registrationId'])
+          && request.resource.data.registrationId == id && countsRegistration())
+        // TRANSITION ONLY: the older page creates its one request at sessionRequests/{uid}.
+        // Keeps pages already open in a browser working while the new page is deployed.
+        // Remove after the new page has been live for a day (FIRESTORE_MIGRATION.md §8).
+        || (isOwner(id) && isNewPendingRequest(id, [])));
       allow update: if isAdmin() && isDecision();
       allow delete: if isAdmin();
+    }
+
+    // ---- Registration counter, one per phone account ----
+    // { count }: how many registrations this phone account has made. It can only go up by 1,
+    // up to 50. An admin can delete it to let a phone register more students.
+    match /registrationCounts/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['count'])
+        && request.resource.data.count == 1;
+      allow update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['count'])
+        && request.resource.data.count == resource.data.count + 1
+        && request.resource.data.count <= 50;
+      allow list, delete: if isAdmin();
     }
 
     // ---- Completed reports ----

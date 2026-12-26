@@ -91,11 +91,12 @@ Never bring back the deleted `api/gemini.js`, which let anyone spend the project
 
 - The page sends the student's Firebase ID token.
 - The server checks the token's signature, issuer, audience, expiry and sign-in time, and that the student signed in with a phone number.
-- It then reads `sessionRequests/{uid}` from Firestore using that same token, so the security rules apply. `status` must be `"approved"`. Pending, rejected and missing requests are refused.
+- The page also names the student's registration in `X-Registration-Id`. Several students may share one phone, and so one Firebase account, so each has their own registration, `sessionRequests/{id}` (FIRESTORE_MIGRATION.md §8). Without the header the request is refused.
+- The server reads that registration from Firestore using the same token, so the security rules apply. It must belong to the signed-in account, and `status` must be `"approved"`. Pending, rejected and missing registrations are refused. Older registrations stored at `sessionRequests/{uid}` are named by the UID.
 - Anything that cannot be checked is refused too (it fails closed). An approval is cached for at most a minute; a refusal for 5 seconds.
 - **Allow all students** (the admin dashboard switch, stored in `settings/access`) admits students who register while it is on. Their request stays `pending`, with `autoAdmitted: true`, and the rules accept that mark only while the switch is on. The server lets in an `approved` request, or a `pending` one with `autoAdmitted`. A rejection always wins. Turning the switch off stops new admissions but does not undo earlier ones; turning it on does not admit students already waiting.
 - `admin(req)` checks `admins/{uid}` separately. No endpoint uses it yet.
-- Each endpoint has its own per-student limit. These limits are in memory, per server instance.
+- Each endpoint has its own limit per phone account (shared by students who share a phone). These limits are in memory, per server instance.
 
 The voice endpoints (`lib/speech-server.mjs`) accept only:
 

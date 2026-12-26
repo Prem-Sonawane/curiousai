@@ -40,8 +40,13 @@ test("no page code can reach Gemini, and voice uses only the speech endpoints", 
 test("the old report, its adverts and its Science default are gone", () => {
   const all = read("script.js") + read("index.html") + read("style.css");
   assert.doesNotMatch(all, /generateReport|saveSessionToAdmin|showDashboard|jspdf|one-month AI course|Curious Minds Coaching|study-and-skills|CM\.png|EL\.jpg|\|\| "Science"|keeps every door open/i);
-  // The page writes to Firestore only to create a request, or as an admin.
-  assert.deepEqual([...read("script.js").matchAll(/(\w+)\.(set|add|update)\(\{/g)].map((m) => `${m[1]}.${m[2]}`).filter((x) => !x.startsWith("classList")), ["ref.set"]);
+  // The page writes to Firestore only to create a registration (with its counter), or as an admin.
+  // Both student writes are in one transaction, in createSessionRequest().
+  const code = read("script.js");
+  const writes = [...code.matchAll(/(\w+)\.(set|add|update)\(/g)].filter((m) => !["classList", "seen"].includes(m[1]));
+  const where = (i) => code.slice(0, i).match(/(?:async )?function (\w+)/g).at(-1);
+  assert.deepEqual(writes.map((m) => `${where(m.index)}: ${m[1]}.${m[2]}`),
+    ["async function createSessionRequest: t.set", "async function createSessionRequest: t.set", "async function saveAccessSetting: t.set"]);
 });
 
 // Guards against restoring the old public endpoint or exposing Gemini in the browser.

@@ -2141,6 +2141,35 @@ h1, h2, h3, .sec-title, .dh-stream, .ob-pitch h1 {
   color: var(--txt2);
 }
 
+/* ── Registration choice (phone used before) ─────────────── */
+.reg-list-title {
+  font-family: var(--mono);
+  font-size: .7rem;
+  letter-spacing: .08em;
+  color: var(--txt3);
+  margin: 1.1rem 0 .5rem;
+}
+.reg-list {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  max-height: 14rem;
+  overflow-y: auto;
+}
+.reg-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .8rem;
+  padding: .6rem .9rem;
+  background: var(--surf2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.reg-item-name { font-size: .85rem; font-weight: 600; color: var(--txt1); }
+.reg-item-meta { font-size: .72rem; color: var(--txt3); margin-top: .15rem; }
+.reg-item .ob-admin-btn { margin-top: 0; flex-shrink: 0; }
+
 /* ── Waiting Screen: rejection block ─────────────────────── */
 .wait-rejected {
   margin-top: .8rem;

@@ -10,7 +10,8 @@ Nothing in this repository deploys rules automatically. `firebase.json` is for l
 
 | Data | Student | Admin (on the allowlist) | Anyone else |
 |---|---|---|---|
-| `sessionRequests/{uid}` | Create their own once, as pending, with the phone number they verified. Read their own | Read, list, approve, reject, delete. Cannot change the owner or the student's details | Nothing |
+| `sessionRequests/{id}`, one per student registration | Create new ones, as pending, with the phone number they verified (up to 50 per phone). Read and list only their own phone's. Never change or delete one | Read, list, approve, reject, delete. Cannot change the owner or the student's details | Nothing |
+| `registrationCounts/{uid}` | Add 1 when registering a student (in the same write) | Read, list, delete (to reset the limit) | Nothing |
 | `completedSessions` | Nothing | Read, list, delete. **Cannot create or edit** | Nothing |
 | `settings/access` ("Allow all students") | Read only | Read, and change it with a recorded new version (`allowAll`, `updatedAt`, `updatedBy`, `version`). Cannot delete it | Nothing |
 | Other `settings` documents | Nothing | Read and write | Nothing |
@@ -24,9 +25,9 @@ A person is an admin if, and only if, a document exists at `admins/{their UID}`.
 | Situation | Before | After |
 |---|---|---|
 | Auto-approve | Could let students straight in, by having their own browser write "approved" | Replaced by **Allow all students** (admin dashboard switch, stored in `settings/access`). While it is on, a new student's request is still "pending" but marked `autoAdmitted`, which the rules accept only while the switch is on, and the server lets them in. Turning it on or off never changes an existing request. While it is off, an admin must approve every new student |
-| Approved student signs in again | Sent a new request each time | Goes straight in, with the details first approved. To make them ask again, delete their record |
-| Rejected student tries again | Could resubmit | Sees the rejection again until an admin deletes the record. They should then reload the page |
-| Two students sharing one phone number | The second replaced the first | The second gets the first student's record. Delete it before the second signs in |
+| Approved student signs in again | Sent a new request each time | After OTP, chooses their own registration under "Continue an earlier registration" and goes straight in, with the details first approved |
+| Rejected student tries again | Could resubmit | Sees the rejection if they continue that registration. They can also register again as a new student, which needs a new decision (see section 8) |
+| Two students sharing one phone number | The second replaced the first | Each student gets their own registration and their own decision. After OTP, the page asks who is using it. It never enters an earlier registration by itself |
 | Non-admin logs in on the admin form | Dashboard opened | Blocked and signed out |
 | Report saving | Browser wrote it, and any signed-in user could read all reports | **Not saved anywhere.** The report is made on the student's device, and they can download the PDF. Admins can still open older stored reports |
 
@@ -101,7 +102,7 @@ Reports must be saved by the server, not the browser. A browser cannot prove a r
 
 1. Accept a request only with a valid Firebase ID token, and verify it with the Admin SDK.
 2. Take the student's UID **from the token**, never from the request body.
-3. Check that `sessionRequests/{uid}` is approved.
+3. Check that the student's registration, `sessionRequests/{id}`, belongs to that UID and is approved. Several students can share one UID (section 8).
 4. Validate every field's type and size, and recalculate scores where possible.
 5. Save with the Admin SDK and a server timestamp. Retrying must not create duplicates.
 6. Tell the student clearly if saving failed.
@@ -120,3 +121,31 @@ Needs Node 22 or later and Java 25 or later.
     npm run test:rules
 
 The tests use a local emulator and a made-up project ID that cannot reach live Firebase. The tools are in their own folder so Vercel does not install them with the site.
+
+## 8. One registration per student (several students on one phone)
+
+**The problem it fixes.** Firebase gives a phone number one account (UID), and the app stored one request per UID at `sessionRequests/{uid}`. When a team member registered a student who had no phone, and later verified the same number again for someone else, the app showed the earlier student's name and details and used their approval.
+
+**Now:**
+
+- Each student registration is its own document, `sessionRequests/{id}`, where `{id}` is 20 random letters and digits. It stores `registrationId` (the same ID) and `uid` (the phone account that made it). The phone number must still be the one verified by OTP.
+- After OTP, if the phone has earlier registrations, the page asks **Who is using CuriousAI now?** The default is a new registration with the details just typed. An earlier registration is used only if someone picks it.
+- The page tells the server which registration it is using (`X-Registration-Id`). The server checks that it belongs to the signed-in phone and reads that registration's own decision. One student's approval never admits another, and without the header nobody is let in.
+- Admins decide each registration separately, as before. "Allow all students" marks only the registration being created.
+- `registrationCounts/{uid}` counts a phone's registrations, so one OTP cannot create them without limit. The limit is 50. To allow more, delete that phone's counter document in the Firebase Console.
+
+**What is not separated.** Everyone who can receive the phone's OTP signs in as the same Firebase account, and can see and continue any registration made with that phone. The app cannot tell them apart beyond what they choose on screen. This is the same trust as before: the phone is the proof. The list shows only name, city, date and status.
+
+**Nothing is stored about the conversation or report**, now or before, so "continue" resumes a registration and its approval. The conversation starts again.
+
+**Existing data.** Nothing is moved or deleted. Requests stored at `sessionRequests/{uid}` keep working: they appear in the list as an earlier registration, the server accepts them when the page names them, and admins decide them as before.
+
+**Deploy order** (rehearse on a test project first):
+
+1. Run `npm test` and `npm run test:rules`.
+2. Publish `firestore.rules`. It accepts both the old page's one request per UID and the new page's registrations, so the live page keeps working.
+3. Deploy the app straight after.
+4. With Firebase test phone numbers on a preview or test project, check: two students on one number get separate requests; approving one does not let the other in; a returning student can continue their own; Allow All on and off.
+5. A day later, remove the `TRANSITION ONLY` line from the `sessionRequests` create rule, run `npm run test:rules`, and publish again. Until then, an old page left open can still create a request at `sessionRequests/{uid}` (once per phone, as before).
+
+**Decision for you: rejected students.** A rejection now applies to one registration. Someone with the same phone can register again as a new student, and while "Allow all students" is on, that new registration is admitted automatically. Before, a rejection blocked the whole phone until an admin deleted it. If a rejection should also stop automatic admission for that phone, that is a small further change (a flag on the phone's counter that the rules check).

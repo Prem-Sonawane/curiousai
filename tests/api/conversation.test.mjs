@@ -16,7 +16,7 @@ function fakeClient(reply) {
 }
 function call(handler, body, { headers = {}, method = "POST", remote = "203.0.113.9", host = "curious.example" } = {}) {
   const json = JSON.stringify(body);
-  const req = { method, body, socket: { remoteAddress: remote }, headers: { "content-type": "application/json", "content-length": String(json.length), host, authorization: "Bearer good", ...headers } };
+  const req = { method, body, socket: { remoteAddress: remote }, headers: { "content-type": "application/json", "content-length": String(json.length), host, authorization: "Bearer good", "x-registration-id": "student-1", ...headers } };
   return new Promise((resolve) => {
     const res = { headers: {}, setHeader(k, v) { this.headers[k] = v; }, status(code) { this.code = code; return this; }, json(value) { resolve({ status: this.code, body: value, headers: this.headers }); return this; } };
     handler(req, res);
