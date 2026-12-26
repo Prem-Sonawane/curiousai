@@ -16,7 +16,7 @@ const tokens = { good: { uid: "s1", phone: "+919999999999", provider: "phone" },
   rejected: { uid: "s3", phone: "+919999999997", provider: "phone" }, email: { uid: "a1", phone: null, provider: "password" } };
 const authorize = createAuthorizer({
   verifyToken: async (t) => { if (!tokens[t]) throw new Error("invalid or expired"); return tokens[t]; },
-  readDoc: async (path) => (approved[path] ? { state: "found", fields: { status: { stringValue: approved[path] } } } : { state: "missing" }),
+  readDoc: async (path) => (approved[path] ? { state: "found", fields: { uid: { stringValue: path.split("/")[1] }, status: { stringValue: approved[path] } } } : { state: "missing" }),
 });
 
 function google(reply) {
@@ -32,7 +32,7 @@ const make = (kind, reply, extra = {}) => {
 };
 function call(handler, body, { token = "good", method = "POST", type = "application/json", length } = {}) {
   const json = JSON.stringify(body);
-  const req = { method, body, socket: { remoteAddress: "203.0.113.9" }, headers: { "content-type": type, "content-length": String(length ?? json?.length ?? 0), host: "curious.example", ...(token ? { authorization: `Bearer ${token}` } : {}) } };
+  const req = { method, body, socket: { remoteAddress: "203.0.113.9" }, headers: { "content-type": type, "content-length": String(length ?? json?.length ?? 0), host: "curious.example", ...(token ? { authorization: `Bearer ${token}`, "x-registration-id": tokens[token]?.uid ?? "s1" } : {}) } };
   return new Promise((resolve) => {
     const res = { headers: {}, setHeader(k, v) { this.headers[k] = v; }, status(code) { this.code = code; return this; }, json(value) { resolve({ status: this.code, body: value, headers: this.headers }); return this; } };
     handler(req, res);

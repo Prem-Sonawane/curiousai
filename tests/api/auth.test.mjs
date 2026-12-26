@@ -60,12 +60,13 @@ const docs = (map) => async (path, tokenUsed) => {
   return { state: "found", fields: Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "boolean" ? { booleanValue: x } : { stringValue: x }])) };
 };
 const claimsFor = { phone: { uid: "s1", phone: "+919999999999", provider: "phone" }, email: { uid: "a1", phone: null, provider: "password" }, anon: { uid: "x1", phone: null, provider: "anonymous" } };
-const req = (auth = "Bearer t", extra = {}) => ({ headers: { authorization: auth, host: "curious.example", ...extra }, socket: { remoteAddress: "203.0.113.9" } });
+// Older registrations are stored under the uid, and the page names them by it.
+const req = (auth = "Bearer t", extra = {}) => ({ headers: { authorization: auth, host: "curious.example", "x-registration-id": "s1", ...extra }, socket: { remoteAddress: "203.0.113.9" } });
 const authorizer = (who, map, extra = {}) => createAuthorizer({ verifyToken: async (t) => { if (t !== "t") throw new Error("bad"); return claimsFor[who]; }, readDoc: docs(map), now, ...extra });
 
 test("students: only an approved, phone-verified account gets in", async () => {
   const approved = { "sessionRequests/s1": { uid: "s1", status: "approved" } };
-  assert.deepEqual(await authorizer("phone", approved).student(req()), { ok: true, uid: "s1", key: "uid:s1" });
+  assert.deepEqual(await authorizer("phone", approved).student(req()), { ok: true, uid: "s1", registrationId: "s1", key: "uid:s1" });
   const refused = async (who, map, r = req()) => { const x = await authorizer(who, map).student(r); return [x.ok, x.status, x.error]; };
   assert.deepEqual(await refused("phone", approved, req("")), [false, 401, "sign_in_required"]);
   assert.deepEqual(await refused("phone", approved, req("Bearer forged")), [false, 401, "sign_in_required"]);
@@ -79,6 +80,52 @@ test("students: only an approved, phone-verified account gets in", async () => {
   assert.deepEqual(await refused("phone", { "sessionRequests/s1": { uid: "s2", status: "approved" } }), [false, 403, "not_approved"]);
   assert.deepEqual(await refused("phone", { "sessionRequests/s1": "denied" }), [false, 403, "not_approved"]);
   assert.deepEqual(await refused("phone", { "sessionRequests/s1": "down" }), [false, 503, "auth_unavailable"]); // fails closed
+});
+
+// ---- Several students sharing one verified phone (one Firebase account, uid s1) ----
+
+const ASHA = "AshaRegistration0001"; // 20 letters and digits, like the page's IDs
+const RAVI = "RaviRegistration0002";
+const reg = (id, fields) => ({ [`sessionRequests/${id}`]: { uid: "s1", registrationId: id, ...fields } });
+const as = (id) => req("Bearer t", { "x-registration-id": id });
+
+test("shared phone: each registration has its own decision; one student's approval never admits another", async () => {
+  // Asha was approved earlier. Ravi registered later on the same phone and is waiting.
+  const map = { ...reg(ASHA, { status: "approved" }), ...reg(RAVI, { status: "pending" }) };
+  const a = authorizer("phone", map);
+  assert.deepEqual(await a.student(as(ASHA)), { ok: true, uid: "s1", registrationId: ASHA, key: "uid:s1" });
+  assert.equal((await a.student(as(RAVI))).error, "approval_pending");
+  // Asha's cached approval is not reused for Ravi, in either order.
+  assert.equal((await a.student(as(RAVI))).error, "approval_pending");
+  // Rejecting Ravi does not affect Asha, and approving Ravi does not need Asha.
+  map[`sessionRequests/${RAVI}`].status = "rejected";
+  const b = authorizer("phone", map);
+  assert.equal((await b.student(as(RAVI))).error, "not_approved");
+  assert.equal((await b.student(as(ASHA))).ok, true);
+  // "Allow all students" admits only the registration that carries the mark.
+  const c = authorizer("phone", { ...reg(ASHA, { status: "pending", autoAdmitted: true }), ...reg(RAVI, { status: "pending" }) });
+  assert.equal((await c.student(as(ASHA))).ok, true);
+  assert.equal((await c.student(as(RAVI))).error, "approval_pending");
+});
+
+test("shared phone: the server never picks a registration, and checks the one it is given", async () => {
+  const map = { ...reg(ASHA, { status: "approved" }), "sessionRequests/s1": { uid: "s1", status: "approved" } };
+  const refused = async (r, m = map) => { const x = await authorizer("phone", m).student(r); return [x.ok, x.status, x.error]; };
+  // No header: refused, even though this phone has approved registrations.
+  assert.deepEqual(await refused(req("Bearer t", { "x-registration-id": undefined })), [false, 403, "registration_required"]);
+  assert.deepEqual(await refused(as("")), [false, 403, "registration_required"]);
+  // Not a registration ID: refused before Firestore is asked, so no other path can be read.
+  for (const bad of ["../admins/a1", "short", "AshaRegistration0001x", "Asha Registration 001", "s2"]) {
+    assert.deepEqual(await refused(as(bad)), [false, 403, "registration_required"], bad);
+  }
+  // Another phone's registration, or a record whose ID does not match, is refused.
+  assert.deepEqual(await refused(as(ASHA), { [`sessionRequests/${ASHA}`]: { uid: "s2", registrationId: ASHA, status: "approved" } }), [false, 403, "not_approved"]);
+  assert.deepEqual(await refused(as(ASHA), { [`sessionRequests/${ASHA}`]: { uid: "s1", registrationId: RAVI, status: "approved" } }), [false, 403, "not_approved"]);
+  assert.deepEqual(await refused(as(ASHA), { [`sessionRequests/${ASHA}`]: { uid: "s1", status: "approved" } }), [false, 403, "not_approved"]);
+  assert.deepEqual(await refused(as(ASHA), { [`sessionRequests/${ASHA}`]: "denied" }), [false, 403, "not_approved"]);
+  assert.deepEqual(await refused(as(RAVI)), [false, 403, "approval_pending"]); // does not exist
+  // An older registration stored under the uid still works when the page names it.
+  assert.deepEqual(await refused(as("s1")), [true, undefined, undefined]);
 });
 
 test("approval comes from Firestore only: nothing the browser sends can grant it", async () => {

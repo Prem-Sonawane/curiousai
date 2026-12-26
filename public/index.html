@@ -505,6 +505,51 @@
   </div>
 </div>
 
+<!-- ══════════ WHO IS USING CURIOUSAI? ══════════
+     Shown after OTP only when this phone number already has registrations. Several students
+     may share one phone, so a new registration is never replaced by an earlier one. -->
+<div id="registrationScreen" class="onboarding hidden" style="position:fixed;inset:0;z-index:8500;">
+  <div class="ob-left">
+    <div class="ob-grid"></div>
+    <div class="ob-corner-glow"></div>
+    <div class="ob-hero">
+      <div class="ob-logo-wrap">
+        <div class="ob-logo-ring"></div>
+        <img src="https://i.postimg.cc/pdx6CC83/Gemini-Generated-Image-rooaqqrooaqqrooa-removebg-preview.png" alt="Curious AI" class="ob-logo"/>
+        <div class="ob-logo-pulse"></div>
+      </div>
+      <div class="ob-wordblock">
+        <div class="ob-name">CURIOUS<span>AI</span></div>
+        <div class="ob-tagline-line"><span class="ob-tl-bar"></span><span class="ob-tagline">Career Intelligence Platform</span><span class="ob-tl-bar"></span></div>
+      </div>
+    </div>
+    <div class="ob-pitch">
+      <h1><em>Who</em> is<br/>joining?</h1>
+    </div>
+  </div>
+  <div class="ob-right">
+    <div class="ob-card">
+      <div class="ob-card-top">
+        <span class="ob-card-badge">PHONE VERIFIED</span>
+        <div class="ob-live-dot"></div>
+      </div>
+      <h2>Who is using CuriousAI now?</h2>
+      <p class="otp-sent-msg">This phone number has been used to register before. Choose a new registration for the student you just entered, or continue an earlier registration.</p>
+      <div class="wait-details" id="regNewDetails"></div>
+      <button id="btnNewRegistration" class="ob-btn">
+        <span>Register as a new student</span>
+        <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <p class="reg-list-title">Or continue an earlier registration:</p>
+      <div class="reg-list" id="regExisting"></div>
+      <p class="ob-err" id="regErr"></p>
+      <div class="otp-footer-row">
+        <button id="btnRegBack" class="ob-admin-btn" style="margin-top:0;">← Back</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- ══════════ WAITING SCREEN ══════════ -->
 <div id="waitingScreen" class="onboarding hidden" style="position:fixed;inset:0;z-index:8000;">
   <div class="ob-left">

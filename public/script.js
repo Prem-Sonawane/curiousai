@@ -42,6 +42,7 @@ const IS_LOCAL_DEV = ["localhost", "127.0.0.1"].includes(window.location.hostnam
 /* ═══ STATE ═══════════════════════════════════════════════ */
 const S = {
   name:"", age:"", phone:"", email:"", city:"", theme:"dark",
+  registrationId:null, // the sessionRequests document of the student using the page now
   convDone:false, careerProfile:null, ruledOut:null, rankedCareerIds:null, savedCareerIds:[],
   scores:{ numerical:0, logical:0, verbal:0, abstract:0, dataInt:0 },
   pool:[], ranked:[],
@@ -567,7 +568,7 @@ async function verifyOTP() {
     if (window._recaptchaVerifier) { try { window._recaptchaVerifier.clear(); } catch(e) {} window._recaptchaVerifier = null; }
 
     document.getElementById("otpScreen").classList.add("hidden");
-    await createSessionRequest(result.user.uid);
+    await afterPhoneVerified(result.user.uid);
 
   } catch(err) {
     console.error("OTP verify error:", err?.code ?? "unknown");
@@ -578,40 +579,72 @@ async function verifyOTP() {
 }
 
 /* ═══════════════════════════════════════════════════════════
-   FIREBASE — PART 3: CREATE SESSION REQUEST
-   Students may create one pending request and read it. Only an admin can
-   approve it. firestore.rules enforces this, not this file.
+   FIREBASE — PART 3: STUDENT REGISTRATIONS
+   One registration (a sessionRequests document) per student. Several students may share one
+   verified phone number, and Firebase gives that phone one account (uid), so the uid never
+   decides who the student is. A new registration always uses the details typed on this page.
+   An earlier registration is used only when someone picks it on the "Who is using CuriousAI
+   now?" screen. firestore.rules enforces ownership, the verified phone number and admin-only
+   decisions, not this file.
 ═══════════════════════════════════════════════════════════ */
-async function createSessionRequest(uid) {
-  try {
-    const ref = fbDb.collection("sessionRequests").doc(uid);
+const MAX_REGISTRATIONS_PER_PHONE = 50; // the same limit is in firestore.rules
 
-    // A returning student cannot replace their request, so show the stored one,
-    // with the details the admin saw. The waiting screen acts on its status.
-    const existing = await ref.get();
-    if (existing.exists) {
-      const saved = existing.data();
-      S.name  = plain(saved.name)  || S.name;
-      S.age   = plain(saved.age)   || S.age;
-      S.phone = plain(saved.phone) || S.phone;
-      S.email = plain(saved.email) || S.email;
-      S.city  = plain(saved.city)  || S.city;
-      showWaitingScreen(uid);
-      return;
+// 20 random letters and digits: the format firestore.rules requires for a new registration.
+function newRegistrationId() {
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  let id = "";
+  while (id.length < 20) {
+    for (const b of crypto.getRandomValues(new Uint8Array(32))) {
+      if (b < 248 && id.length < 20) id += letters[b % 62]; // 248 = 4 × 62, so every letter is equally likely
     }
+  }
+  return id;
+}
 
-    const request = {
-      uid:             uid,
-      name:            S.name,
-      age:             S.age,
-      phone:           S.phone,
-      email:           S.email,
-      city:            S.city,
-      status:          "pending",
-      createdAt:       firebase.firestore.FieldValue.serverTimestamp(),
-      rejectionReason: "",
-    };
+// After OTP. With no earlier registration on this phone, registers the new student at once.
+// Otherwise asks who is using the app; it never picks an earlier registration by itself.
+async function afterPhoneVerified(uid) {
+  S.registrationId = null;
+  let earlier = [];
+  try {
+    const snap = await fbDb.collection("sessionRequests").where("uid", "==", uid).limit(MAX_REGISTRATIONS_PER_PHONE).get();
+    earlier = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+  } catch (err) {
+    // Earlier registrations cannot be listed: register the new student, never guess.
+    console.error("Registrations read error:", err?.code ?? "unknown");
+  }
+  if (earlier.length === 0) return createSessionRequest(uid);
+  showRegistrationChoice(uid, earlier);
+}
 
+// Always a new registration, with the details typed on this page. Resolves to true once saved.
+async function createSessionRequest(uid) {
+  const id = newRegistrationId();
+  const ref = fbDb.collection("sessionRequests").doc(id);
+  const counterRef = fbDb.collection("registrationCounts").doc(uid);
+  const request = {
+    uid:             uid,
+    registrationId:  id,
+    name:            S.name,
+    age:             S.age,
+    phone:           S.phone,
+    email:           S.email,
+    city:            S.city,
+    status:          "pending",
+    createdAt:       firebase.firestore.FieldValue.serverTimestamp(),
+    rejectionReason: "",
+  };
+
+  // The registration and the phone's registration count are saved together, or not at all.
+  const save = (data) => fbDb.runTransaction(async (t) => {
+    const counter = await t.get(counterRef);
+    const count = counter.exists ? Number(counter.data().count) || 0 : 0;
+    if (count >= MAX_REGISTRATIONS_PER_PHONE) throw Object.assign(new Error("limit"), { code: "app/registration-limit" });
+    t.set(counterRef, { count: count + 1 });
+    t.set(ref, data);
+  });
+
+  try {
     // "Allow all students" (settings/access). When it is on, the request is marked as admitted,
     // and stays "pending" for the admin to see. Firestore accepts the mark only if the setting is
     // really on, and the server checks the stored request on every protected call. If the setting
@@ -623,30 +656,93 @@ async function createSessionRequest(uid) {
     } catch (e) {
       allowAll = false;
     }
+    let saved = false;
     if (allowAll) {
       try {
-        await ref.set({ ...request, autoAdmitted: true });
-        showWaitingScreen(uid);
-        return;
+        await save({ ...request, autoAdmitted: true });
+        saved = true;
       } catch (e) {
         if (e?.code !== "permission-denied") throw e;
       }
     }
-    await ref.set(request);
-
-    showWaitingScreen(uid);
-  } catch(err) {
-    console.error("Firestore write error:", err);
-    alert("Could not submit your session request. Please check your internet connection and try again.");
+    if (!saved) await save(request);
+  } catch (err) {
+    console.error("Firestore write error:", err?.code ?? "unknown");
+    alert(err?.code === "app/registration-limit"
+      ? "This phone number has already been used for the most registrations allowed. Please contact us for help."
+      : "Could not submit your session request. Please check your internet connection and try again.");
+    return false;
   }
+  S.registrationId = id;
+  showWaitingScreen(id);
+  return true;
 }
 
-function showWaitingScreen(uid) {
+// The student picked an earlier registration made on this phone: use its stored details.
+function continueRegistration(saved) {
+  S.name  = plain(saved.name)  || S.name;
+  S.age   = plain(saved.age)   || S.age;
+  S.phone = plain(saved.phone) || S.phone;
+  S.email = plain(saved.email) || S.email;
+  S.city  = plain(saved.city)  || S.city;
+  S.registrationId = saved.id;
+  showWaitingScreen(saved.id);
+}
+
+function registrationStatus(r) {
+  if (r.status === "approved") return "Approved";
+  if (r.status === "rejected") return "Not approved";
+  if (r.status === "pending" && r.autoAdmitted === true) return "Admitted";
+  return "Waiting for approval";
+}
+
+function showRegistrationChoice(uid, earlier) {
+  const screen = document.getElementById("registrationScreen");
+  const errEl = document.getElementById("regErr");
+  document.getElementById("otpScreen").classList.add("hidden");
+  errEl.textContent = "";
+
+  document.getElementById("regNewDetails").replaceChildren(...[
+    ["NAME", S.name], ["AGE", S.age], ["CITY", S.city],
+  ].map(([label, value]) => el("div", "wait-detail-item",
+    el("span", "wait-detail-label", label),
+    el("span", "wait-detail-val", value))));
+
+  const newBtn = document.getElementById("btnNewRegistration");
+  newBtn.disabled = false;
+  newBtn.onclick = async () => {
+    newBtn.disabled = true;
+    if (!(await createSessionRequest(uid))) newBtn.disabled = false;
+  };
+
+  const newestFirst = [...earlier].sort((a, b) => dateOf(b.createdAt) - dateOf(a.createdAt));
+  document.getElementById("regExisting").replaceChildren(...newestFirst.map((r) => {
+    const when = dateOf(r.createdAt);
+    const go = el("button", "ob-admin-btn", "Continue");
+    go.addEventListener("click", () => continueRegistration(r));
+    return el("div", "reg-item",
+      el("div", "",
+        el("div", "reg-item-name", plain(r.name) || "—"),
+        el("div", "reg-item-meta", `${plain(r.city) || "—"} · registered ${when.toLocaleDateString()} · ${registrationStatus(r)}`)),
+      go);
+  }));
+
+  document.getElementById("btnRegBack").onclick = async () => {
+    screen.classList.add("hidden");
+    S.registrationId = null;
+    try { await fbAuth.signOut(); } catch (e) { /* signed out anyway when the page closes */ }
+  };
+  screen.classList.remove("hidden");
+}
+
+// Watches one registration, by its ID, and lets the student in only on its own decision.
+function showWaitingScreen(registrationId) {
   const screen = document.getElementById("waitingScreen");
   screen.classList.remove("hidden");
 
   document.getElementById("onboarding").style.display = "none";
   document.getElementById("otpScreen").classList.add("hidden");
+  document.getElementById("registrationScreen").classList.add("hidden");
 
   const detailsEl = document.getElementById("waitDetails");
   detailsEl.replaceChildren(...[
@@ -660,7 +756,7 @@ function showWaitingScreen(uid) {
 
   if (fbWaitingUnsubscribe) fbWaitingUnsubscribe();
 
-  fbWaitingUnsubscribe = fbDb.collection("sessionRequests").doc(uid)
+  fbWaitingUnsubscribe = fbDb.collection("sessionRequests").doc(registrationId)
     .onSnapshot((docSnap) => {
       if (!docSnap.exists) return;
       const data   = docSnap.data();
@@ -691,6 +787,7 @@ function showWaitingScreen(uid) {
 
   document.getElementById("btnTryAgain").onclick = () => {
     screen.classList.add("hidden");
+    S.registrationId = null;
     const ob = document.getElementById("onboarding");
     ob.style.display = "";
     ob.style.opacity = "1";
@@ -752,6 +849,9 @@ async function authHeaders() {
   const headers = { "Content-Type": "application/json" };
   const token = await fbAuth.currentUser?.getIdToken?.();
   if (token) headers.Authorization = `Bearer ${token}`;
+  // Which student, of those that may share this phone. The server checks it belongs to the
+  // signed-in phone and reads its approval.
+  if (S.registrationId) headers["X-Registration-Id"] = S.registrationId;
   return headers;
 }
 

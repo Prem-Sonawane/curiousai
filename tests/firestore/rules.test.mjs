@@ -78,6 +78,8 @@ test("a signed-in user who is not on the allowlist cannot reach admin data", asy
 
 // --- Student requests ---
 
+// Older page: one request stored under the uid. Kept for existing records, and accepted during
+// the switch to one registration per student (firestore.rules, TRANSITION ONLY).
 test("a student can create and read their own pending request", async () => {
   await assertSucceeds(student.doc("sessionRequests/student").get()); // allowed before it exists
   await assertSucceeds(addOwnRequest());
@@ -153,24 +155,220 @@ test("a user without a verified phone number cannot create a request", async () 
   await assertFails(outsider.doc("sessionRequests/outsider").set(request("outsider")));
 });
 
-// Runs the real function from public/script.js, so the page and the rules cannot drift apart.
-test("the page's own createSessionRequest() works under these rules", async () => {
+// --- Several students sharing one verified phone ---
+// "student" and "sibling" are two Firebase accounts. Asha and Ravi are two students who both
+// registered with the "student" phone, so they share its account. Each has her or his own
+// registration document, ID and decision.
+
+const ASHA = "AshaRegistration0001";
+const RAVI = "RaviRegistration0002";
+const registration = (id, change = {}) => ({ ...request("student", change), registrationId: id, ...(change.registrationId ? { registrationId: change.registrationId } : {}) });
+// What the page does: the registration and the phone's counter, in one write.
+async function register(db, id, data, count) {
+  const batch = db.batch();
+  if (count !== undefined) batch.set(db.doc("registrationCounts/student"), { count });
+  batch.set(db.doc(`sessionRequests/${id}`), data);
+  return batch.commit();
+}
+const asha = () => register(student, ASHA, registration(ASHA, { name: "Asha" }), 1);
+const ravi = () => register(student, RAVI, registration(RAVI, { name: "Ravi" }), 2);
+
+test("shared phone: two students each get their own registration", async () => {
+  await assertSucceeds(asha());
+  await assertSucceeds(ravi());
+  const names = async (id) => (await student.doc(`sessionRequests/${id}`).get()).data().name;
+  assert.deepEqual([await names(ASHA), await names(RAVI)], ["Asha", "Ravi"]);
+  // The phone can list its own registrations, so a returning student can choose theirs.
+  const own = await student.collection("sessionRequests").where("uid", "==", "student").limit(50).get();
+  assert.deepEqual(own.docs.map((d) => d.id).sort(), [ASHA, RAVI]);
+});
+
+test("shared phone: no registration can be overwritten, changed or deleted by the phone", async () => {
+  await asha();
+  await ravi();
+  const a = student.doc(`sessionRequests/${ASHA}`);
+  // Ravi's session cannot replace or edit Asha's details or decision, with or without a counter step.
+  await assertFails(a.set(registration(ASHA, { name: "Ravi" })));
+  await assertFails(register(student, ASHA, registration(ASHA, { name: "Ravi" }), 3));
+  await assertFails(a.update({ name: "Ravi" }));
+  await assertFails(a.update({ status: "approved" }));
+  await assertFails(a.update({ autoAdmitted: true }));
+  await assertFails(a.delete());
+  assert.equal((await a.get()).data().name, "Asha");
+});
+
+test("shared phone: an admin decides each registration on its own", async () => {
+  await asha();
+  await ravi();
+  await assertSucceeds(admin.doc(`sessionRequests/${ASHA}`).update({ status: "approved" }));
+  const status = async (id) => (await admin.doc(`sessionRequests/${id}`).get()).data().status;
+  assert.deepEqual([await status(ASHA), await status(RAVI)], ["approved", "pending"]);
+  await assertSucceeds(admin.doc(`sessionRequests/${RAVI}`).update({ status: "rejected", rejectionReason: "" }));
+  assert.deepEqual([await status(ASHA), await status(RAVI)], ["approved", "rejected"]);
+  // The dashboard's queries see both, as separate requests.
+  const approved = await admin.collection("sessionRequests").where("status", "==", "approved").orderBy("createdAt", "desc").get();
+  assert.deepEqual(approved.docs.map((d) => d.id), [ASHA]);
+});
+
+test("another phone cannot see, list, create or change these registrations", async () => {
+  await asha();
+  await assertFails(sibling.doc(`sessionRequests/${ASHA}`).get());
+  await assertFails(sibling.collection("sessionRequests").where("uid", "==", "student").limit(50).get());
+  await assertFails(sibling.collection("sessionRequests").limit(50).get());
+  await assertFails(sibling.doc(`sessionRequests/${ASHA}`).update({ status: "approved" }));
+  await assertFails(sibling.doc("registrationCounts/student").get());
+  await assertFails(sibling.doc("registrationCounts/student").set({ count: 2 }));
+  // Nor create one claiming the student's phone account, or with the student's number.
+  const batch = sibling.batch();
+  batch.set(sibling.doc("registrationCounts/sibling"), { count: 1 });
+  batch.set(sibling.doc(`sessionRequests/${RAVI}`), registration(RAVI));
+  await assertFails(batch.commit());
+  // Listing is only for the phone's own registrations, and never unbounded.
+  await assertFails(student.collection("sessionRequests").limit(50).get());
+  await assertFails(student.collection("sessionRequests").where("uid", "==", "student").get());
+  await assertFails(student.collection("sessionRequests").where("uid", "==", "student").limit(51).get());
+});
+
+test("a new registration needs a proper ID, the verified phone, and one step of the counter", async () => {
+  await assertFails(register(student, ASHA, registration(ASHA))); // no counter step
+  await assertFails(register(student, ASHA, registration(ASHA), 2)); // skipped a step
+  await assertFails(register(student, ASHA, registration(RAVI), 1)); // ID field does not match
+  await assertFails(register(student, ASHA, request("student"), 1)); // no registrationId
+  await assertFails(register(student, "short-id", registration("short-id"), 1));
+  await assertFails(register(student, "AshaRegistration000!", registration("AshaRegistration000!"), 1));
+  await assertFails(register(student, ASHA, registration(ASHA, { phone: "9000000002" }), 1)); // not the OTP number
+  await assertFails(register(student, ASHA, registration(ASHA, { status: "approved" }), 1));
+  await assertFails(register(student, ASHA, { ...registration(ASHA), uid: "sibling" }, 1));
+  for (const [why, data] of Object.entries(badRequests)) {
+    await assertFails(register(student, ASHA, { ...data, registrationId: ASHA }, 1)).catch((e) => { throw new Error(`accepted: ${why}`, { cause: e }); });
+  }
+  await assertSucceeds(asha());
+});
+
+test("the counter only goes up by one, to at most 50, and an admin can reset it", async () => {
+  await assertFails(student.doc("registrationCounts/student").set({ count: 0 }));
+  await assertFails(student.doc("registrationCounts/student").set({ count: 1, extra: true }));
+  await asha();
+  await assertFails(student.doc("registrationCounts/student").set({ count: 0 }));
+  await assertFails(student.doc("registrationCounts/student").set({ count: 5 }));
+  await assertFails(student.doc("registrationCounts/student").delete());
+  await env.withSecurityRulesDisabled((c) => c.firestore().doc("registrationCounts/student").set({ count: 49 }));
+  await assertSucceeds(register(student, RAVI, registration(RAVI), 50));
+  await assertFails(register(student, "ThirdRegistration003", registration("ThirdRegistration003"), 51));
+  await assertSucceeds(admin.doc("registrationCounts/student").delete());
+  await assertSucceeds(register(student, "ThirdRegistration003", registration("ThirdRegistration003"), 1));
+});
+
+test("allow all: the mark is accepted on a new registration only while the setting is on", async () => {
+  await assertFails(register(student, ASHA, registration(ASHA, { autoAdmitted: true }), 1));
+  await setAccess(true);
+  await assertSucceeds(register(student, ASHA, registration(ASHA, { autoAdmitted: true }), 1));
+  // An earlier registration on the same phone is not admitted by it.
+  await setAccess(false);
+  await assertSucceeds(ravi());
+  await setAccess(true);
+  await assertFails(student.doc(`sessionRequests/${RAVI}`).update({ autoAdmitted: true }));
+  assert.equal((await student.doc(`sessionRequests/${RAVI}`).get()).data().autoAdmitted, undefined);
+});
+
+test("existing registrations stored under the uid stay readable, decidable and listable", async () => {
+  await env.withSecurityRulesDisabled((c) => c.firestore().doc("sessionRequests/student").set(request("student", { status: "approved" })));
+  await assertSucceeds(student.doc("sessionRequests/student").get());
+  await asha();
+  const own = await student.collection("sessionRequests").where("uid", "==", "student").limit(50).get();
+  assert.deepEqual(own.docs.map((d) => d.id).sort(), [ASHA, "student"]);
+  await assertSucceeds(admin.doc("sessionRequests/student").update({ status: "rejected" }));
+});
+
+// --- The page's own registration code, run under these rules ---
+
+function pageFunctions(db, S, extra = {}) {
   const script = readFileSync(new URL("../../public/script.js", import.meta.url), "utf8");
-  const source = script.match(/^async function createSessionRequest\(uid\) \{[\s\S]*?^\}/m)[0];
-  const submit = async (typed) => {
-    const S = { name: typed, age: "15", phone: PHONE, email: "student@example.invalid", city: "Test City" };
-    const problems = [];
-    const waiting = [];
-    const run = new Function("fbDb", "firebase", "S", "plain", "showWaitingScreen", "console", "alert", `return ${source}`)(
-      student, firebase, S, String, (uid) => waiting.push(uid), { error: (...e) => problems.push(e.join(" ")) }, (m) => problems.push(m));
-    await run("student");
-    assert.deepEqual(problems, []);
-    assert.deepEqual(waiting, ["student"]);
-    return S.name;
-  };
-  assert.equal(await submit("First"), "First");
-  assert.equal(await submit("Second"), "First"); // a returning student keeps the stored request
-  assert.equal((await student.doc("sessionRequests/student").get()).data().status, "pending");
+  const fn = (name) => script.match(new RegExp(`^(?:async )?function ${name}\\([^)]*\\) \\{[\\s\\S]*?^\\}`, "m"))[0];
+  const limit = Number(script.match(/^const MAX_REGISTRATIONS_PER_PHONE = (\d+);/m)[1]);
+  const problems = [];
+  const waiting = [];
+  const chooser = [];
+  const make = new Function("fbDb", "firebase", "S", "plain", "showWaitingScreen", "showRegistrationChoice", "console", "alert", "MAX_REGISTRATIONS_PER_PHONE",
+    `${fn("newRegistrationId")}\n${fn("createSessionRequest")}\n${fn("afterPhoneVerified")}\n${fn("continueRegistration")}\n
+     return { createSessionRequest, afterPhoneVerified, continueRegistration, newRegistrationId };`);
+  const page = make(db, firebase, S, String, (id) => waiting.push(id), (uid, list) => chooser.push(list),
+    { error: (...e) => problems.push(e.join(" ")) }, (m) => problems.push(m), limit);
+  return { ...page, problems, waiting, chooser, ...extra };
+}
+const typed = (name) => ({ name, age: "15", phone: PHONE, email: "student@example.invalid", city: "Test City" });
+
+test("the page: a second student on the same phone gets a new registration, never the first one", async () => {
+  const S = typed("Asha");
+  const page = pageFunctions(student, S);
+  await page.afterPhoneVerified("student"); // first time: registered at once
+  assert.deepEqual(page.problems, []);
+  assert.equal(page.waiting.length, 1);
+  const ashaId = page.waiting[0];
+  assert.match(ashaId, /^[A-Za-z0-9]{20}$/);
+  // Ravi now types his own details and verifies the same phone.
+  Object.assign(S, typed("Ravi"));
+  await page.afterPhoneVerified("student");
+  assert.equal(page.waiting.length, 1, "must not enter Asha's registration by itself");
+  assert.equal(page.chooser.length, 1);
+  assert.deepEqual(page.chooser[0].map((r) => r.name), ["Asha"]);
+  assert.equal(S.name, "Ravi", "Ravi's typed details must not be replaced");
+  assert.equal(S.registrationId, null);
+  // He chooses "Register as a new student".
+  assert.equal(await page.createSessionRequest("student"), true);
+  const raviId = page.waiting[1];
+  assert.notEqual(raviId, ashaId);
+  const saved = async (id) => (await student.doc(`sessionRequests/${id}`).get()).data();
+  assert.deepEqual([(await saved(ashaId)).name, (await saved(raviId)).name], ["Asha", "Ravi"]);
+  assert.equal((await saved(raviId)).uid, "student");
+  assert.equal((await student.doc("registrationCounts/student").get()).data().count, 2);
+  assert.deepEqual(page.problems, []);
+});
+
+test("the page: a returning student continues their own registration only when they choose it", async () => {
+  const S = typed("Asha");
+  const page = pageFunctions(student, S);
+  await page.afterPhoneVerified("student");
+  const ashaId = page.waiting[0];
+  await admin.doc(`sessionRequests/${ashaId}`).update({ status: "approved" });
+  // Asha comes back another day; the form had different text typed in it.
+  Object.assign(S, typed("someone else"), { registrationId: null });
+  await page.afterPhoneVerified("student");
+  const [listed] = page.chooser.at(-1);
+  assert.equal(listed.status, "approved");
+  page.continueRegistration(listed);
+  assert.deepEqual([S.name, S.registrationId, page.waiting.at(-1)], ["Asha", ashaId, ashaId]);
+  assert.equal(page.waiting.length, 2);
+});
+
+test("the page: with allow all on, only the new registration is marked admitted", async () => {
+  await setAccess(true);
+  const S = typed("Asha");
+  const page = pageFunctions(student, S);
+  await page.createSessionRequest("student");
+  const saved = (await student.doc(`sessionRequests/${page.waiting[0]}`).get()).data();
+  assert.deepEqual([saved.status, saved.autoAdmitted], ["pending", true]);
+  await setAccess(false);
+  await page.createSessionRequest("student");
+  const second = (await student.doc(`sessionRequests/${page.waiting[1]}`).get()).data();
+  assert.deepEqual([second.status, second.autoAdmitted], ["pending", undefined]);
+  assert.deepEqual(page.problems, []);
+});
+
+test("the page: the registration limit gives a clear message and saves nothing", async () => {
+  await env.withSecurityRulesDisabled((c) => c.firestore().doc("registrationCounts/student").set({ count: 50 }));
+  const page = pageFunctions(student, typed("Asha"));
+  assert.equal(await page.createSessionRequest("student"), false);
+  assert.equal(page.waiting.length, 0);
+  assert.match(page.problems.at(-1), /most registrations allowed/);
+  assert.equal((await student.collection("sessionRequests").where("uid", "==", "student").limit(50).get()).size, 0);
+});
+
+test("the page's registration IDs are random and in the format the rules require", () => {
+  const page = pageFunctions(student, typed("x"));
+  const ids = new Set(Array.from({ length: 500 }, () => page.newRegistrationId()));
+  assert.equal(ids.size, 500);
+  for (const id of ids) assert.match(id, /^[A-Za-z0-9]{20}$/);
 });
 
 // --- Reports and settings ---
@@ -339,25 +537,4 @@ test("existing approvals and rejections are untouched when the setting changes",
   await assertSucceeds(admin.doc("settings/access").set(access(false, 2)));
   const status = async (id) => (await admin.doc(`sessionRequests/${id}`).get()).data().status;
   assert.deepEqual([await status("approved1"), await status("rejected1"), await status("other")], ["approved", "rejected", "pending"]);
-});
-
-test("the page's own createSessionRequest() marks the request only while the setting is on", async () => {
-  const script = readFileSync(new URL("../../public/script.js", import.meta.url), "utf8");
-  const source = script.match(/^async function createSessionRequest\(uid\) \{[\s\S]*?^\}/m)[0];
-  const submit = async () => {
-    const S = { name: "Student", age: "15", phone: PHONE, email: "student@example.invalid", city: "Test City" };
-    const problems = [];
-    const run = new Function("fbDb", "firebase", "S", "plain", "showWaitingScreen", "console", "alert", `return ${source}`)(
-      student, firebase, S, String, () => {}, { error: (...e) => problems.push(e.join(" ")) }, (m) => problems.push(m));
-    await run("student");
-    assert.deepEqual(problems, []);
-    return (await student.doc("sessionRequests/student").get()).data();
-  };
-  await setAccess(true);
-  const on = await submit();
-  assert.deepEqual([on.status, on.autoAdmitted], ["pending", true]);
-  await env.withSecurityRulesDisabled((c) => c.firestore().doc("sessionRequests/student").delete());
-  await setAccess(false);
-  const off = await submit();
-  assert.deepEqual([off.status, off.autoAdmitted], ["pending", undefined]);
 });
