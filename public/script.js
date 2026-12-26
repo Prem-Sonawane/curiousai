@@ -2916,7 +2916,7 @@ function renderHistoryTable() {
     document.getElementById("admHistorySort").value);
   tbody.replaceChildren(...shown.map(({ r, state, name, date }) => {
     const actions = el("div", "adm-row-actions");
-    if (r.status === "pending") actions.append(...decisionButtons(r)); // as on the pending cards
+    if (r.status === "pending" && _accessSetting?.allowAll !== true) actions.append(...decisionButtons(r)); // as on the pending cards; none while "Allow all students" is on
     if (r.status === "approved" || r.status === "rejected") actions.append(rowMenu(name, [{ text: "Delete record", className: "adm-menu-item--danger", run: () => deleteRequest(r) }]));
     const tr = el("tr", "",
       cell("Registration Date", fullDate(date)), cell("Student Name", el("strong", "", name || "—")), cell("Age", plain(r.age) || "—"),
@@ -3128,10 +3128,12 @@ function listenAccessSetting() {
     const data = snap.exists ? snap.data() : {};
     _accessSetting = { allowAll: data.allowAll === true, version: Number.isInteger(data.version) ? data.version : 0 };
     showAccessSetting();
+    if (_adminView.name === "history") renderHistoryTable();
   }, (err) => {
     console.error("Access setting error:", err?.code ?? "unknown");
     _accessSetting = null;
     showAccessSetting("Could not load this setting. New students will wait for approval.");
+    if (_adminView.name === "history") renderHistoryTable();
   });
 }
 

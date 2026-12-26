@@ -1143,6 +1143,43 @@ async function run() {
     check(ops.join().startsWith("confirm Delete this record for Ravi?") && ops.at(-1) === "delete sessionRequests/RejectedRegistratn04", `delete: ${ops}`);
   });
 
+  await record("history: no Approve or Reject while 'Allow all students' is on; they return when it is off", async () => {
+    const setAllowAll = (allowAll, version) => fbDb.collection("settings").doc("access").set({ allowAll, version, updatedBy: "other-admin" }); // as another admin's change arrives
+    const decisions = () => document.querySelectorAll("#admHistoryBody .adm-req-approve, #admHistoryBody .adm-req-reject").length;
+    const rowFor = (id) => document.querySelector(`#admHistoryBody tr[data-registration="${id}"]`);
+    docs.sessionRequests = registrations; docs.settings = [];
+    listenPendingRequests(); listenSessionHistory(); listenAccessSetting();
+    showAdminView("history");
+    check(decisions() === 4 && rowFor("PendingRegistration1").querySelector(".adm-req-approve") && rowFor("AutoAdmittedRegist03").querySelector(".adm-req-reject"), `off: ${decisions()} buttons`);
+    // Turned on: the list changes at once, with no refresh.
+    setAllowAll(true, 1);
+    check(decisions() === 0, `on: ${decisions()} buttons`);
+    check(rowFor("AutoAdmittedRegist03").textContent.includes("Approved (Allow All)") && rowFor("PendingRegistration1").textContent.includes("Pending"), "status labels kept");
+    check(rowFor("RejectedRegistratn04").querySelector(".adm-menu-btn") && rowFor("ApprovedRegistratn02").querySelector(".adm-menu-btn"), "the delete menu is not a decision and stays");
+    // Search, tabs and sorting still work while it is on.
+    setValue("admHistorySearch", "zoya"); check(historyRows().length === 1 && decisions() === 0, "search while on"); setValue("admHistorySearch", "");
+    document.querySelector('[data-history-tab="pending"]').click(); check(historyRows().length === 1 && decisions() === 0, "tab while on");
+    document.querySelector('[data-history-tab="all"]').click();
+    // Refresh, or signing in again, reads the setting again and keeps the buttons hidden.
+    $("btnAdminRefresh").click(); await wait(10);
+    check(_accessSetting?.allowAll === true && decisions() === 0 && shown().join() === "history", `after refresh: ${decisions()} buttons`);
+    // The pending cards on the home view are not part of the history list and are unchanged.
+    showAdminView("home");
+    check(document.querySelectorAll("#pendingRequestsGrid .adm-req-approve").length === 1, "home cards changed");
+    showAdminView("history");
+    // Turned off: the buttons return at once, and still act as before.
+    setAllowAll(false, 2);
+    check(decisions() === 4, `off again: ${decisions()} buttons`);
+    ops.length = 0;
+    rowFor("PendingRegistration1").querySelector(".adm-req-approve").click(); await wait(5);
+    check(ops.join() === "update sessionRequests/PendingRegistration1 approved", `approve after: ${ops}`);
+    // A setting that cannot be read counts as off (students wait), so decisions stay possible.
+    globalThis.readError = null;
+    docs.settings = []; listenAccessSetting();
+    check(decisions() === 4, "no setting stored");
+    showAdminView("home");
+  });
+
   await surface("admin: pending request card", (v) => { docs.sessionRequests = [{ id: "real-id", data: request(v, "pending") }]; listenPendingRequests(); return $("pendingRequestsGrid"); }, { times: 5 });
   for (const status of ["pending", "approved", "rejected"]) {
     await surface(`admin: ${status} history row`, (v) => {
