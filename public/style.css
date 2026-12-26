@@ -3268,21 +3268,162 @@ button.jr-card:hover { transform: translateY(-2px); box-shadow: var(--sh); borde
 .adm-allow-state { font-size: .7rem; line-height: 1.4; color: var(--txt3); }
 .adm-req-auto { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; background: var(--goldD); color: var(--txt2); font-size: .68rem; }
 
-/* ═══ ADMIN: STUDENT REPORTS (list and viewer) ═══ */
-.adm-reports-filters { flex-wrap: wrap; gap: .6rem; padding: 0; margin: .8rem 0; }
-.adm-report-select { padding: .55rem .7rem; background: var(--surf2); color: var(--txt1); border: 1px solid var(--border); border-radius: 8px; font-size: .8rem; }
-.adm-reports-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
-.adm-reports-table { width: 100%; border-collapse: collapse; font-size: .8rem; }
-.adm-reports-table th { text-align: left; padding: .6rem .7rem; font-family: var(--mono); font-size: .66rem; letter-spacing: .06em; color: var(--txt3); background: var(--surf2); white-space: nowrap; }
-.adm-reports-table td { padding: .6rem .7rem; border-top: 1px solid var(--border); color: var(--txt1); vertical-align: top; }
-.adm-reports-table tr.has-report { cursor: pointer; }
-.adm-reports-table tr.has-report:hover td, .adm-reports-table tr.has-report:focus td { background: var(--surf2); }
-.adm-report-tag { display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: .7rem; background: var(--surf2); color: var(--txt2); white-space: nowrap; }
-.adm-report-tag--saved { background: var(--goldD); color: var(--txt1); }
-.adm-report-viewer { position: fixed; inset: 0; z-index: 9500; overflow-y: auto; background: var(--bg); padding: 1.2rem 1.4rem 3rem; }
-.adm-viewer-bar { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; padding: .8rem 1rem; background: var(--surf2); border: 1px solid var(--border); border-radius: 10px; }
-.adm-viewer-name { font-weight: 700; color: var(--txt1); }
-.adm-viewer-meta { font-size: .75rem; color: var(--txt3); margin-top: .2rem; }
+/* ═══ ADMIN DASHBOARD LAYOUT ═══════════════════════════════
+   Admin panel only: every rule is under #adminDashboard or uses admin-only classes.
+   Header: brand | statistics | Allow all | Refresh + Logout, with the section navigation
+   underneath. Views use the full width. Tables become stacked records on narrow screens. */
+#adminDashboard .adm-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "brand stats access actions" "nav nav nav nav";
+  align-items: center;
+  gap: 10px 18px;
+  padding: 12px 24px 0;
+}
+#adminDashboard .adm-header-left { grid-area: brand; min-width: 0; }
+#adminDashboard .adm-stat-group { grid-area: stats; justify-self: center; max-width: 100%; }
+#adminDashboard .adm-stat { padding: 8px 16px; }
+#adminDashboard .adm-allow { grid-area: access; }
+.adm-header-actions { grid-area: actions; display: flex; gap: 8px; justify-self: end; }
+.adm-nav { grid-area: nav; display: flex; gap: 4px; margin: 0 -24px; padding: 0 24px; border-top: 1px solid var(--bdr); }
+.adm-nav-btn {
+  padding: 10px 16px; min-height: 42px; background: none; border: none; border-bottom: 2px solid transparent;
+  color: var(--txt2); font-family: var(--mono); font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; cursor: pointer;
+}
+.adm-nav-btn:hover { color: var(--txt); }
+.adm-nav-btn.active { color: var(--gold); border-bottom-color: var(--gold); background: var(--goldD); }
+.adm-nav-btn:focus-visible, .adm-back:focus-visible, .adm-tab:focus-visible, .adm-folder-tile:focus-visible,
+.adm-table tr.is-openable:focus-visible, .adm-menu-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+#adminDashboard .adm-body { max-width: none; padding: 16px 24px 32px; display: flex; flex-direction: column; gap: 16px; }
+#adminDashboard .adm-pending-section { border: 1px solid var(--border); border-radius: 12px; padding: 1.1rem 1.3rem; }
+#adminDashboard .adm-pending-title { margin: 0; }
+.adm-view { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.adm-view.hidden { display: none; }
+.adm-view-head { display: flex; align-items: flex-start; gap: 14px; }
+.adm-h2 { margin: 0; font-family: var(--mono); font-size: .95rem; letter-spacing: .08em; color: var(--txt); }
+.adm-sub { margin: 4px 0 0; font-size: .8rem; color: var(--txt3); }
+.adm-back {
+  flex: none; min-height: 40px; padding: 8px 14px; background: var(--surf2); border: 1px solid var(--bdr2); border-radius: 8px;
+  color: var(--txt); font-family: var(--mono); font-size: .72rem; font-weight: 700; letter-spacing: .06em; cursor: pointer;
+}
+.adm-back:hover { border-color: var(--gold); color: var(--gold); }
+.adm-panel { padding: 1.1rem 1.3rem; background: var(--surf); border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; gap: 12px; }
+.adm-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.adm-link-btn { min-height: 40px; padding: 8px 12px; background: none; border: 1px solid var(--bdr2); border-radius: 8px; color: var(--gold); font-family: var(--mono); font-size: .72rem; font-weight: 700; cursor: pointer; }
+.adm-link-btn:hover { border-color: var(--gold); }
+.adm-req-registered { font-size: .72rem; color: var(--txt3); margin-top: .35rem; }
+
+/* Folder tiles */
+.adm-folder-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.adm-folder-tile {
+  display: flex; align-items: center; gap: 14px; padding: 14px 16px; min-height: 64px; text-align: left; cursor: pointer;
+  background: var(--surf2); border: 1px solid var(--bdr2); border-radius: 12px; color: var(--txt);
+}
+.adm-folder-tile:hover { border-color: var(--gold); }
+.adm-folder-tile-icon { font-size: 1.5rem; }
+.adm-folder-tile-text { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.adm-folder-tile-title { font-family: var(--mono); font-weight: 700; font-size: .85rem; letter-spacing: .05em; }
+.adm-folder-tile-tag { margin-left: 8px; padding: 1px 7px; border-radius: 6px; background: var(--gold); color: #0a0a0a; font-size: .62rem; vertical-align: middle; }
+.adm-folder-tile-count { font-size: .78rem; color: var(--txt2); }
+.adm-folder-tile-review { font-size: .74rem; color: #f59e0b; }
+.adm-folder-tile-go { color: var(--gold); font-size: 1.1rem; }
+.adm-review-note { margin: 0; padding: 10px 14px; border: 1px solid rgba(245,158,11,.45); background: rgba(245,158,11,.08); border-radius: 8px; font-size: .8rem; color: var(--txt); }
+.adm-review-note.hidden { display: none; }
+
+/* Tabs, toolbar */
+.adm-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.adm-tab { min-height: 40px; padding: 8px 14px; background: var(--surf2); border: 1px solid var(--bdr2); border-radius: 8px; color: var(--txt2); font-family: var(--mono); font-size: .72rem; font-weight: 700; cursor: pointer; }
+.adm-tab.active { color: #0a0a0a; background: var(--gold); border-color: var(--gold); }
+.adm-tab-count { display: inline-block; min-width: 1.6em; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: rgba(0,0,0,.18); text-align: center; }
+.adm-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#adminDashboard .adm-toolbar .adm-search-wrap { flex: 1 1 260px; min-width: 0; }
+.adm-select { min-height: 40px; padding: 8px 10px; background: var(--surf2); color: var(--txt); border: 1px solid var(--bdr2); border-radius: 8px; font-size: .78rem; }
+
+/* Tables */
+.adm-table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+.adm-table { width: 100%; border-collapse: collapse; font-size: .8rem; }
+.adm-table th { position: sticky; top: 0; text-align: left; padding: 9px 12px; background: var(--surf2); color: var(--txt3); font-family: var(--mono); font-size: .64rem; letter-spacing: .07em; text-transform: uppercase; white-space: nowrap; }
+.adm-table td { padding: 9px 12px; border-top: 1px solid var(--border); color: var(--txt); vertical-align: middle; overflow-wrap: anywhere; }
+.adm-table td[data-label="Phone Number"], .adm-table td[data-label="Registration Date"], .adm-table td[data-label="Date"] { white-space: nowrap; }
+.adm-table tr.is-openable { cursor: pointer; }
+.adm-table tr.is-openable:hover td { background: var(--surf2); }
+.adm-empty-row { margin: 0; padding: 22px; text-align: center; color: var(--txt3); font-size: .82rem; }
+.adm-status { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: .7rem; font-weight: 600; white-space: nowrap; background: var(--surf2); color: var(--txt2); border: 1px solid var(--bdr2); }
+.adm-status--approved, .adm-status--ready { background: var(--goldD); color: var(--gold); border-color: var(--goldL); }
+.adm-status--rejected { color: var(--red, #ef4444); border-color: rgba(239,68,68,.35); background: rgba(239,68,68,.08); }
+.adm-status--review { color: #f59e0b; border-color: rgba(245,158,11,.45); background: rgba(245,158,11,.08); }
+.adm-row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.adm-row-actions .adm-req-approve, .adm-row-actions .adm-req-reject { flex: none; min-height: 34px; padding: 6px 10px; font-size: .7rem; white-space: nowrap; }
+#adminDashboard .adm-req-actions button { white-space: nowrap; }
+.adm-table td[data-label="Actions"], .adm-table td[data-label="Action"] { white-space: nowrap; }
+.adm-view-btn { min-height: 34px; padding: 6px 12px; background: none; border: 1px solid var(--gold); border-radius: 7px; color: var(--gold); font-family: var(--mono); font-size: .7rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.adm-view-btn:hover { background: var(--goldD); }
+.adm-muted { font-size: .74rem; color: var(--txt3); }
+
+/* Three-dot menu */
+.adm-menu-wrap { position: relative; }
+.adm-menu-btn { min-width: 34px; min-height: 34px; background: none; border: 1px solid transparent; border-radius: 7px; color: var(--txt2); font-size: 1.1rem; line-height: 1; cursor: pointer; }
+.adm-menu-btn:hover, .adm-menu-btn[aria-expanded="true"] { border-color: var(--bdr2); color: var(--txt); }
+.adm-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 50; min-width: 160px; padding: 4px; background: var(--bg2); border: 1px solid var(--bdr2); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.adm-menu.hidden { display: none; }
+.adm-menu-item { display: block; width: 100%; min-height: 38px; padding: 8px 12px; background: none; border: none; border-radius: 6px; text-align: left; color: var(--txt); font-size: .78rem; cursor: pointer; }
+.adm-menu-item:hover, .adm-menu-item:focus { background: var(--surf2); }
+.adm-menu-item--danger { color: var(--red, #ef4444); }
+
+/* One student's report, inside the panel, under the header */
+.adm-report-viewer { gap: 12px; }
+.adm-viewer-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 14px; background: var(--surf2); border: 1px solid var(--border); border-radius: 10px; }
+.adm-viewer-who { flex: 1; min-width: 0; }
+.adm-viewer-name { font-weight: 700; color: var(--txt1, var(--txt)); }
+.adm-viewer-meta { font-size: .75rem; color: var(--txt3); margin-top: .2rem; overflow-wrap: anywhere; }
 .adm-viewer-actions { display: flex; gap: .6rem; align-items: center; }
-.adm-viewer-status { font-size: .8rem; color: var(--txt2); margin: .6rem 0 0; }
-.adm-report-viewer .report-page { max-width: 980px; margin: 0 auto; }
+/* The report's colours are defined only inside .report-page, so the admin copy of the button sets its own. */
+.adm-viewer-actions .report-download { background: var(--gold); border-color: var(--gold); color: #0a0a0a; }
+.adm-viewer-actions .report-download:disabled { opacity: .45; cursor: default; }
+.adm-viewer-status { font-size: .8rem; color: var(--txt2); margin: 0; }
+.adm-viewer-status:empty { display: none; }
+.adm-report-viewer .report-page { width: 100%; max-width: 1100px; margin: 0 auto; }
+
+/* Laptop: statistics move under the brand row */
+@media (max-width: 1240px) {
+  #adminDashboard .adm-header { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "brand access actions" "stats stats stats" "nav nav nav"; }
+  #adminDashboard .adm-stat-group { justify-self: stretch; justify-content: space-between; }
+  #adminDashboard .adm-stat { flex: 1; }
+}
+
+/* Phone: everything stacks; Refresh and Logout stay at the top right */
+@media (max-width: 760px) {
+  #adminDashboard .adm-header {
+    position: static; padding: 10px 12px 0;
+    grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand actions" "stats stats" "access access" "nav nav";
+  }
+  #adminDashboard .adm-subtitle { display: none; }
+  #adminDashboard .adm-stat-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #adminDashboard .adm-stat { min-width: 0; padding: 6px 4px; }
+  #adminDashboard .adm-stat-l { text-align: center; letter-spacing: .04em; overflow-wrap: anywhere; }
+  #adminDashboard .adm-stat-sep { display: none; }
+  #adminDashboard .adm-allow { max-width: none; }
+  .adm-header-actions .adm-logout { min-height: 44px; padding: 8px 12px; }
+  .adm-nav { margin: 0 -12px; padding: 0 12px; }
+  .adm-nav-btn { flex: 1; min-height: 46px; padding: 8px 6px; font-size: .66rem; letter-spacing: .04em; }
+  #adminDashboard .adm-body { padding: 12px 12px 28px; }
+  .adm-view-head { flex-direction: column; gap: 8px; }
+  .adm-back, .adm-tab, .adm-select, .adm-link-btn { min-height: 44px; }
+  #adminDashboard .adm-search-wrap { min-height: 44px; min-width: 0; padding: 8px 12px; }
+  #adminDashboard .adm-req-actions button { min-height: 44px; }
+  .adm-toolbar > * { flex: 1 1 100%; }
+  /* Tables become one record per student, each value with its column name. */
+  .adm-table-wrap { border: none; overflow: visible; }
+  .adm-table, .adm-table tbody, .adm-table tr, .adm-table td { display: block; width: 100%; }
+  .adm-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .adm-table tr { margin-bottom: 10px; padding: 8px 12px; background: var(--surf); border: 1px solid var(--border); border-radius: 10px; }
+  .adm-table td { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; border-top: 1px solid var(--border); white-space: normal; text-align: right; }
+  .adm-table td:first-child { border-top: none; }
+  .adm-table td::before { content: attr(data-label); flex: none; max-width: 45%; text-align: left; color: var(--txt3); font-family: var(--mono); font-size: .62rem; letter-spacing: .06em; text-transform: uppercase; }
+  .adm-table td[data-label="Phone Number"], .adm-table td[data-label="Registration Date"], .adm-table td[data-label="Date"] { white-space: normal; }
+  .adm-row-actions { justify-content: flex-end; }
+  .adm-row-actions .adm-req-approve, .adm-row-actions .adm-req-reject, .adm-view-btn, .adm-menu-btn { min-height: 44px; min-width: 44px; }
+  .adm-viewer-actions { width: 100%; }
+  .adm-viewer-actions .report-download { width: 100%; min-height: 44px; }
+}

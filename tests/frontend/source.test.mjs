@@ -22,9 +22,10 @@ test("no page script uses an API that turns a string into HTML or code", () => {
 test("inline CSS never contains data", () => {
   const code = read("script.js");
   assert.equal([...code.matchAll(/cssText/g)].length, 1, "only styledEl() may set cssText");
-  // showMessage() is the only caller that puts a value into the CSS, and it gets fixed colours.
-  const colours = [...code.matchAll(/showMessage\(("[^"]*"|[^,]+),/g)].map((m) => m[1]);
-  assert.deepEqual(colours, ['"var(--txt3)"', '"var(--red)"']);
+  // Every styledEl() call passes its CSS as a fixed string, so no data can reach a style.
+  const calls = [...code.matchAll(/styledEl\(/g)].map((m) => code.slice(m.index + 9, m.index + 200)).filter((args) => !args.startsWith("tag,"));
+  assert.ok(calls.length > 0);
+  for (const args of calls) assert.match(args, /^"[^"]*", "[^"]*", "[^"`$]*"/, `styledEl CSS must be a fixed string: ${args}`);
 });
 
 test("no page code can reach Gemini, and voice uses only the speech endpoints", () => {

@@ -958,29 +958,40 @@ async function run() {
     toggle.checked = true; toggle.dispatchEvent(new Event("change")); await wait(10);
     check(!toggle.checked && written.length === 0, "cancel");
     globalThis.confirm = confirmed;
-    // An auto-admitted request is marked for the admin, and still has approve and reject buttons.
+    // An auto-admitted request is listed as approved (Allow All) in the history, not as waiting,
+    // and still has approve and reject buttons. Its stored status is not changed.
     docs.sessionRequests = [{ id: "r3", data: { ...request("Auto", "pending"), autoAdmitted: true } }];
     renderAdminDashboard();
-    const card = [...document.querySelectorAll(".adm-req-card")].find((c) => c.textContent.includes("Auto"));
-    check(card?.textContent.includes("Admitted automatically") && card.querySelector(".adm-req-approve") && card.querySelector(".adm-req-reject"), "auto-admitted card");
+    check(![...document.querySelectorAll(".adm-req-card")].some((c) => c.textContent.includes("Auto")), "auto-admitted shown as waiting");
+    showAdminView("history");
+    const row = document.querySelector('#admHistoryBody tr[data-registration="r3"]');
+    check(row?.textContent.includes("Approved (Allow All)") && row.querySelector(".adm-req-approve") && row.querySelector(".adm-req-reject"), "auto-admitted row");
+    check(docs.sessionRequests[0].data.status === "pending", "stored status changed");
+    showAdminView("home");
     docs.settings = []; docs.sessionRequests = [{ id: "r1", data: request("Private", "pending") }, { id: "r2", data: request("Private", "approved") }];
     renderAdminDashboard();
   });
+
+  // Older records (completedSessions) need a completion date to be filed under 2026 Admissions.
+  const onDay = (day) => ({ toDate: () => new Date(2026, 11, day, 9, 30), toMillis: () => new Date(2026, 11, day, 9, 30).getTime() });
+  const older = (v, extra) => session(v, { completedAt: onDay(2), ...extra });
+  const openOlder = async () => { showAdminView("folder", { folder: "2026" }); document.querySelector("#admFolderBody tr.is-openable").click(); await wait(5); };
+  docs.completedSessions = [{ id: "s1", data: older("Private") }];
 
   await record("admin: sign-out closes the dashboard and clears student data", async () => {
     $("btnAdminLogout").click(); await wait(5);
     blocked("logout");
     check(ops.includes("signOut") && $("onboarding").style.display === "", "logout");
     await login("boss");
-    document.querySelector(".adm-card").click();
+    await openOlder();
     check(visible("dashboard"), "report did not open");
     switchUser({ uid: "someone-else" }); // account switched in another tab
     blocked("account switched");
-    check(!visible("dashboard") && !visible("btnBackAdmin"), "open report stayed visible");
+    check(!visible("dashboard") && !visible("btnBackAdmin") && !visible("btnLegacyRefresh"), "open report stayed visible");
   });
   await record("admin: access removed while viewing a report", async () => {
     await login("boss");
-    document.querySelector(".adm-card").click();
+    await openOlder();
     docs.admins = [];
     $("btnBackAdmin").click(); await wait(10);
     blocked("removed from the allowlist");
@@ -989,162 +1000,321 @@ async function run() {
 
   // ---- Admin screens ----
   await login("boss");
-  const admin = (rows) => { docs.completedSessions = rows.map((data, i) => ({ id: `real-${i}`, data })); listenCompletedSessions(); return $("admGrid"); };
-  // name, city, stream, age, phone, email
-  await surface("admin: student card", (v) => admin([session(v)]), { times: 6 });
-  await surface("admin: card grouped by stream", (v) => { _currentSort = "stream"; return admin([session(v)]); }, { times: 6 });
-  await surface("admin: card grouped by date", (v) => { _currentSort = "date"; return admin([session(v)]); }, { times: 6 });
-  await record("admin: folder toggle", () => {
-    const folder = document.querySelector(".adm-folder");
-    folder.querySelector(".adm-folder-header").click();
-    check(!folder.querySelector(".adm-folder-body").classList.contains("open") && !folder.querySelector("svg").classList.contains("open"), "folder did not close");
-    _currentSort = "none";
-  });
-  await record("admin: email tooltip holds the exact value", () => {
-    for (const v of Object.values(PAYLOADS)) {
-      admin([session(v)]);
-      const tip = $("admGrid").querySelector(".adm-card-info-val[title]");
-      check(tip.title === v && tip.attributes.length === 2, "email tooltip");
-    }
-  });
-  await record("admin: hostile scores become numbers", () => {
-    admin([session("x", { scores: { numerical: `1%;background:url(x)`, logical: PAYLOADS.img, verbal: 999, abstract: -5, dataInt: 50 } })]);
-    const widths = [...document.querySelectorAll(".adm-card-apt-fill")].map((n) => n.style.width);
-    check(widths.join() === "0%,0%,100%,0%,50%", `widths ${widths}`);
+  const shown = () => Object.entries(ADMIN_SECTIONS).filter(([, id]) => visible(id)).map(([v]) => v);
+  const activeNav = () => [...document.querySelectorAll(".adm-nav-btn.active")].map((b) => b.dataset.adminGo).join();
+  const backButton = () => document.querySelector(`#${ADMIN_SECTIONS[_adminView.name]} [data-admin-back]`);
+
+  await record("admin: opens on the pending requests, with the header controls and both section buttons", () => {
+    check(shown().join() === "home" && activeNav() === "", `views: ${shown()} nav: ${activeNav()}`);
+    const header = document.querySelector("#adminDashboard .adm-header");
+    for (const id of ["btnAdminRefresh", "btnAdminLogout", "allowAllToggle", "admNavHistory", "admNavReports", "admTotalCount", "admCompleteCount", "admSciCount", "admApprovedCount", "admRejectedCount"]) check(header.contains($(id)), `${id} not in the header`);
+    check($("admHomeTitle").textContent.includes("Pending Session Requests") && $("admViewHome").textContent.includes("New requests appear here in real time. Approve or reject each student."), "home heading");
+    check([...$("admHomeFolders").querySelectorAll(".adm-folder-tile")].map((t) => t.dataset.folder).join() === "2027,2026", "home folder entry");
   });
 
-  const requests = (v, status) => { docs.sessionRequests = [{ id: "real-id", data: request(v, status) }]; listenPendingRequests(); listenSessionHistory(); };
-  await surface("admin: pending request", (v) => { requests(v, "pending"); return $("pendingRequestsGrid"); }, { times: 5 });
-  await surface("admin: approved history", (v) => { $("admTabApproved").click(); requests(v, "approved"); return $("admHistoryGrid"); }, { times: 5 });
-  await surface("admin: rejected history", (v) => { $("admTabRejected").click(); requests(v, "rejected"); return $("admHistoryGrid"); }, { times: 5 });
+  await record("admin: navigation and Back on every nested view, never through the browser history", async () => {
+    const before = history.length;
+    $("admNavHistory").click();
+    check(shown().join() === "history" && activeNav() === "history", `history: ${shown()}`);
+    backButton().click();
+    check(shown().join() === "home", "history back");
+    $("admNavReports").click();
+    check(shown().join() === "reports" && activeNav() === "reports", "reports");
+    $("admReportFolders").querySelector('[data-folder="2026"]').click();
+    check(shown().join() === "folder" && _adminView.folder === "2026" && $("admFolderTitle").textContent === "2026 Admissions" && activeNav() === "reports", "folder 2026");
+    backButton().click();
+    check(shown().join() === "reports", "folder back");
+    backButton().click();
+    check(shown().join() === "home", "reports back");
+    $("admHomeFolders").querySelector('[data-folder="2027"]').click();
+    check(shown().join() === "folder" && $("admFolderTitle").textContent === "2027 Admissions", "home tile opens the folder");
+    backButton().click();
+    check(shown().join() === "reports", "folder back to reports");
+    check(history.length === before && location.hash === "", "browser history used");
+    showAdminView("home");
+  });
+
+  // ---- Session Request History ----
+  const registrations = [
+    { id: "PendingRegistration1", data: { ...request("Pia", "pending"), age: "15", city: "Pune", phone: "9000000001", email: "pia@example.invalid", createdAt: onDay(5) } },
+    { id: "ApprovedRegistratn02", data: { ...request("Arun", "approved"), age: "16", city: "Nashik", phone: "9000000002", email: "arun@example.invalid", createdAt: onDay(3) } },
+    { id: "AutoAdmittedRegist03", data: { ...request("Zoya", "pending"), age: "15", city: "Thane", phone: "9000000003", email: "zoya@example.invalid", autoAdmitted: true, createdAt: onDay(4) } },
+    { id: "RejectedRegistratn04", data: { ...request("Ravi", "rejected"), age: "17", city: "Pune School", phone: "9000000004", email: "ravi@example.invalid", createdAt: onDay(1) } },
+    { id: "OlderRegistration005", data: { ...request("Meera", "approved"), age: "15", city: "Goa", phone: "9000000005", email: "meera@example.invalid" } }, // no date stored
+  ];
+  const historyRows = () => [...$("admHistoryBody").querySelectorAll("tr")];
+  const rowText = (tr) => [...tr.children].map((c) => c.textContent);
+  const setValue = (id, value) => { $(id).value = value; $(id).dispatchEvent(new Event($(id).tagName === "SELECT" ? "change" : "input")); };
+
+  await record("history: every registration, in the right tab, with its own date and status", () => {
+    docs.sessionRequests = registrations;
+    listenPendingRequests(); listenSessionHistory();
+    showAdminView("history");
+    check(["histCountAll", "histCountPending", "histCountApproved", "histCountRejected"].map((id) => $(id).textContent).join() === "5,1,3,1", `counts: ${["histCountAll", "histCountPending", "histCountApproved", "histCountRejected"].map((id) => $(id).textContent)}`);
+    check(historyRows().map((tr) => tr.dataset.registration).join() === "PendingRegistration1,AutoAdmittedRegist03,ApprovedRegistratn02,RejectedRegistratn04,OlderRegistration005", `newest first, undated last: ${historyRows().map((tr) => tr.dataset.registration)}`);
+    const pia = rowText(historyRows()[0]);
+    check(pia.slice(0, 7).join("|") === `${new Date(2026, 11, 5).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}, 09:30|Pia|15|Pune|+919000000001|pia@example.invalid|Pending`, `row: ${pia}`);
+    check(rowText(historyRows().at(-1))[0] === "—", "a missing date must stay missing");
+    check(rowText(historyRows()[1])[6] === "Approved (Allow All)", "Allow All admission shown as approved");
+    for (const [tab, ids] of [["pending", "PendingRegistration1"], ["approved", "AutoAdmittedRegist03,ApprovedRegistratn02,OlderRegistration005"], ["rejected", "RejectedRegistratn04"]]) {
+      document.querySelector(`[data-history-tab="${tab}"]`).click();
+      check(historyRows().map((tr) => tr.dataset.registration).join() === ids && document.querySelector(`[data-history-tab="${tab}"]`).getAttribute("aria-selected") === "true", `${tab}: ${historyRows().map((tr) => tr.dataset.registration)}`);
+    }
+    document.querySelector('[data-history-tab="all"]').click();
+    // Home shows only students still waiting.
+    check([...$("pendingRequestsGrid").querySelectorAll(".adm-req-card")].map((c) => c.querySelector(".adm-req-name").textContent).join() === "Pia" && $("pendingBadge").textContent === "1", "home pending list");
+    const card = $("pendingRequestsGrid").querySelector(".adm-req-card").textContent;
+    check(["Pia", "Pune", "15", "+919000000001", "pia@example.invalid", "Registered"].every((t) => card.includes(t)), `pending card: ${card}`);
+  });
+
+  await record("history: search and sort", () => {
+    for (const [q, ids] of [["9000000004", "RejectedRegistratn04"], ["arun@", "ApprovedRegistratn02"], ["school", "RejectedRegistratn04"], ["zoya", "AutoAdmittedRegist03"], ["nobody", ""]]) {
+      setValue("admHistorySearch", q);
+      check(historyRows().map((tr) => tr.dataset.registration).join() === ids, `search ${q}: ${historyRows().map((tr) => tr.dataset.registration)}`);
+    }
+    check($("admHistoryEmpty").textContent === "No registrations match this search." && $("admHistoryEmpty").style.display === "block", "empty search");
+    setValue("admHistorySearch", "");
+    setValue("admHistorySort", "name-asc");
+    check(historyRows().map((tr) => rowText(tr)[1]).join() === "Arun,Meera,Pia,Ravi,Zoya", "name sort");
+    setValue("admHistorySort", "date-asc");
+    check(historyRows()[0].dataset.registration === "RejectedRegistratn04", "oldest first");
+    setValue("admHistorySort", "date-desc");
+  });
+
+  await record("history: approve and reject as before; delete only from the menu, after confirming", async () => {
+    const row = (id) => document.querySelector(`#admHistoryBody tr[data-registration="${id}"]`);
+    ops.length = 0;
+    row("PendingRegistration1").querySelector(".adm-req-approve").click(); await wait(5);
+    check(ops.join() === "update sessionRequests/PendingRegistration1 approved", `approve: ${ops}`);
+    renderHistoryTable(); ops.length = 0;
+    row("PendingRegistration1").querySelector(".adm-req-reject").click(); await wait(5);
+    check(ops.join() === "update sessionRequests/PendingRegistration1 rejected", `reject: ${ops}`);
+    check(!row("PendingRegistration1").querySelector(".adm-menu-btn") && !document.querySelector("#admHistoryBody .adm-history-delete"), "pending rows have no delete, and no row has a big Delete button");
+    const menuButton = row("RejectedRegistratn04").querySelector(".adm-menu-btn");
+    const menu = row("RejectedRegistratn04").querySelector(".adm-menu");
+    menuButton.click();
+    check(!menu.classList.contains("hidden") && menuButton.getAttribute("aria-expanded") === "true", "menu opens");
+    document.body.click();
+    check(menu.classList.contains("hidden"), "menu closes on an outside click");
+    const confirmed = globalThis.confirm;
+    globalThis.confirm = () => false; ops.length = 0;
+    menuButton.click(); menu.querySelector(".adm-menu-item").click(); await wait(5);
+    check(!ops.some((o) => o.startsWith("delete")), "deleted without confirmation");
+    globalThis.confirm = confirmed; ops.length = 0;
+    menuButton.click(); menu.querySelector(".adm-menu-item").click(); await wait(5);
+    check(ops.join().startsWith("confirm Delete this record for Ravi?") && ops.at(-1) === "delete sessionRequests/RejectedRegistratn04", `delete: ${ops}`);
+  });
+
+  await surface("admin: pending request card", (v) => { docs.sessionRequests = [{ id: "real-id", data: request(v, "pending") }]; listenPendingRequests(); return $("pendingRequestsGrid"); }, { times: 5 });
+  for (const status of ["pending", "approved", "rejected"]) {
+    await surface(`admin: ${status} history row`, (v) => {
+      docs.sessionRequests = [{ id: "real-id", data: request(v, status) }];
+      listenPendingRequests(); listenSessionHistory(); showAdminView("history");
+      return $("admHistoryBody");
+    }, { times: 5 }); // name, age, city, phone, email
+  }
 
   await record("admin: buttons act on the real record, even with a forged id", async () => {
-    const forged = { ...request("x", "pending"), id: "victim", _docId: "victim" };
+    const forged = { ...request("x", "pending"), id: "victim", _docId: "victim", registrationId: "victim" };
     const press = async (selector) => { ops.length = 0; document.querySelector(selector).click(); await wait(5); return ops.join(); };
     docs.sessionRequests = [{ id: "real-id", data: forged }];
-    listenPendingRequests();
-    check(await press(".adm-req-approve") === "update sessionRequests/real-id approved", `approve: ${ops}`);
-    listenPendingRequests();
-    check(await press(".adm-req-reject") === "update sessionRequests/real-id rejected", `reject: ${ops}`);
+    listenPendingRequests(); showAdminView("home");
+    check(await press("#pendingRequestsGrid .adm-req-approve") === "update sessionRequests/real-id approved", `approve: ${ops}`);
+    check(await press("#pendingRequestsGrid .adm-req-reject") === "update sessionRequests/real-id rejected", `reject: ${ops}`);
     docs.sessionRequests = [{ id: "real-id", data: { ...forged, status: "rejected" } }];
-    listenSessionHistory();
-    check((await press(".adm-history-delete")).endsWith("delete sessionRequests/real-id"), `history delete: ${ops}`);
-    admin([session("x", { _docId: "victim" })]);
-    check((await press(".adm-card-delete")).endsWith("delete completedSessions/real-0"), `session delete: ${ops}`);
+    listenPendingRequests(); listenSessionHistory(); showAdminView("history");
+    document.querySelector("#admHistoryBody .adm-menu-btn").click();
+    check((await press("#admHistoryBody .adm-menu-item")).endsWith("delete sessionRequests/real-id"), `history delete: ${ops}`);
+    docs.completedSessions = [{ id: "real-0", data: older("x", { _docId: "victim" }) }];
+    listenCompletedSessions(); showAdminView("folder", { folder: "2026" });
+    document.querySelector("#admFolderBody .adm-menu-btn").click();
+    check((await press("#admFolderBody .adm-menu-item")).endsWith("delete completedSessions/real-0"), `session delete: ${ops}`);
   });
 
-  await record("admin: one malformed record does not hide the others", () => {
-    const bad = { name: { a: 1 }, city: [1], age: {}, phone: null, email: true, scores: "x", reportData: { streamRecommendation: { toLowerCase: 1 } }, completedAt: { toDate: "x" }, pool: "x", ranked: {} };
-    admin([bad, session("Good"), {}]);
-    check(document.querySelectorAll(".adm-card").length === 3, "session cards");
-    docs.sessionRequests = ["pending", "approved"].flatMap((status) => [
-      { id: "a", data: { ...bad, status, createdAt: { toDate: 1 } } }, { id: "b", data: request("Good", status) }]);
-    listenPendingRequests(); $("admTabApproved").click(); listenSessionHistory();
-    check(document.querySelectorAll(".adm-req-card").length === 2, "pending cards");
-    check(document.querySelectorAll(".adm-history-card").length === 2, "history cards");
-  });
-
-  await surface("admin: opened student report", (v) => {
-    admin([session(v)]);
-    document.querySelector(".adm-card").click();
-    check(!$("dashboard").classList.contains("hidden"), "card click did not open the report");
-    check($("dsStudentName").textContent === `${v} · ${v}`, "report heading");
-    return $("dashContent");
-  }, { times: 15 });
-  // ---- Student Reports: one row per registration, opened by registration ID ----
-  const onDay = (day) => ({ toDate: () => new Date(2026, 11, day), toMillis: () => new Date(2026, 11, day).getTime() });
+  // ---- Generated Reports: 2026 and 2027 Admissions ----
   const RAVI_ID = "RaviRegistration0002";
   const withDirection = (direction, streamId) => {
     const r = JSON.parse(JSON.stringify(sampleReport));
-    const verdict = r.pages[0].sections.find((x) => x.kind === "verdict");
-    Object.assign(verdict, { direction, stream: streamId });
+    Object.assign(r.pages[0].sections.find((x) => x.kind === "verdict"), { direction, stream: streamId });
     return r;
   };
   const storedReport = (id, name, direction, streamId, extra = {}) => ({ id, data: {
     registrationId: id, uid: "u1", name, age: "15", city: "Pune", phone: "+919999999999", email: "x@example.invalid",
     registrationCreatedAt: onDay(1), stream: direction, streamId, confidence: "medium", careers: [], reportVersion: 1,
     report: JSON.stringify(withDirection(direction, streamId)), createdAt: onDay(3), updatedAt: onDay(4), saveCount: 1, ...extra } });
-  const showReports = (registrations, reports) => {
-    docs.sessionRequests = registrations; docs.studentReports = reports;
-    listenPendingRequests(); listenSessionHistory(); listenStudentReports();
-    return [...$("admReportsBody").querySelectorAll("tr")];
+  const folderRows = () => [...$("admFolderBody").querySelectorAll("tr")];
+  const openFolder = (year) => showAdminView("folder", { folder: year });
+  const loadReports = (current, olderRecords, regs = []) => {
+    docs.studentReports = current; docs.completedSessions = olderRecords; docs.sessionRequests = regs;
+    listenStudentReports(); listenCompletedSessions(); listenPendingRequests(); listenSessionHistory();
   };
-  const openRow = async (id) => {
-    document.querySelector(`#admReportsBody tr[data-registration="${id}"]`).click();
-    await until(() => !visible("admReportViewer") || $("admViewerStatus").textContent || $("admViewerBody").querySelector(".report-sheet"), "viewer");
-  };
+  const reportsData = () => loadReports(
+    [storedReport(ASHA_ID, "Asha", "Science (PCM)", "PCM"), storedReport(RAVI_ID, "Ravi", "Commerce", "COMMERCE", { updatedAt: onDay(6) })],
+    [{ id: "old-1", data: older("Olga", { reportData: report("Olga", "Arts / Humanities") }) },
+     { id: "old-2", data: older("Neel", { reportData: { ...report("Neel"), streamRecommendation: "" } }) }, // never finished
+     { id: "old-3", data: session("Dana", { reportData: report("Dana", "Science (PCB)") }) }], // no completion date
+    [{ id: "NoReportRegistratn03", data: { ...request("Meera", "pending"), createdAt: onDay(5) } }]);
 
-  await record("admin: student reports list both students on one phone, and opens the right report for each", async () => {
-    const rows = showReports(
-      [{ id: ASHA_ID, data: { ...request("Asha", "approved"), uid: "u1", registrationId: ASHA_ID, age: "15", city: "Pune", phone: "9999999999", createdAt: onDay(1) } },
-       { id: RAVI_ID, data: { ...request("Ravi", "pending"), uid: "u1", registrationId: RAVI_ID, age: "16", city: "Nashik", phone: "9999999999", autoAdmitted: true, createdAt: onDay(2) } },
-       { id: "NoReportRegistratn03", data: { ...request("Meera", "pending"), uid: "u1", registrationId: "NoReportRegistratn03", phone: "9999999999", createdAt: onDay(5) } }],
-      [storedReport(ASHA_ID, "Asha", "Science (PCM)", "PCM"), storedReport(RAVI_ID, "Ravi", "Commerce", "COMMERCE")]);
-    check(rows.length === 3, `rows: ${rows.length}`);
-    const row = (id) => [...document.querySelector(`#admReportsBody tr[data-registration="${id}"]`).children].map((c) => c.textContent);
-    check(row(ASHA_ID).join("|") === "Asha|15|Pune|1 Dec 2026|+919999999999|Approved|Science (PCM)|Saved|4 Dec 2026", `Asha row: ${row(ASHA_ID)}`);
-    check(row(RAVI_ID)[5] === "Admitted automatically" && row(RAVI_ID)[6] === "Commerce", `Ravi row: ${row(RAVI_ID)}`);
-    check(row("NoReportRegistratn03")[7] === "Not completed" && !document.querySelector('tr[data-registration="NoReportRegistratn03"]').classList.contains("has-report"), "no report yet");
-    check(rows[0].dataset.registration === "NoReportRegistratn03", "newest registration first");
+  await record("reports: two folders, each record in exactly one, by where it is stored; nothing is written", () => {
+    written.length = 0; ops.length = 0;
+    reportsData();
+    showAdminView("reports");
+    const tile = (year) => $("admReportFolders").querySelector(`[data-folder="${year}"]`).textContent;
+    check(tile("2027").includes("2 reports ready") && tile("2027").includes("Current"), `2027 tile: ${tile("2027")}`);
+    check(tile("2026").includes("2 reports ready") && tile("2026").includes("1 needs review"), `2026 tile: ${tile("2026")}`);
+    openFolder("2027");
+    check(folderRows().map((tr) => tr.dataset.record).join() === `${RAVI_ID},${ASHA_ID}`, `2027: ${folderRows().map((tr) => tr.dataset.record)}`);
+    check(!$("admFolderBody").textContent.includes("Meera"), "a registration without a report must not appear as a report");
+    openFolder("2026");
+    check(folderRows().map((tr) => tr.dataset.record).join() === "old-1,old-2,old-3", `2026: ${folderRows().map((tr) => tr.dataset.record)}`);
+    const dana = rowText(folderRows()[2]);
+    check(dana[0] === "—" && dana[6].includes("Needs review") && visible("admFolderReview") && $("admFolderReview").textContent.includes("1 record"), `undated: ${dana}`);
+    const neel = folderRows()[1];
+    check(rowText(neel)[6].startsWith("Incomplete") && !neel.classList.contains("is-openable") && neel.textContent.includes("Report not generated") && !neel.querySelector(".adm-view-btn"), "an unfinished report is not shown as ready");
+    check(rowText(folderRows()[0]).slice(1, 7).join("|") === "Olga|Olga|Olga|Olga|Arts / Humanities|Report ready", `older row: ${rowText(folderRows()[0])}`);
+    check(written.length === 0 && !ops.some((o) => /^(set|update|delete|add) /.test(o)), `the folders wrote data: ${ops}`);
+    // The header statistics count what they counted before: older records with a completion date.
+    check([$("admTotalCount").textContent, $("admCompleteCount").textContent, $("admSciCount").textContent].join() === "2,1,0", `stats: ${[$("admTotalCount").textContent, $("admCompleteCount").textContent, $("admSciCount").textContent]}`);
+  });
+
+  await record("reports: search, stream and status filters, and sorting", () => {
+    openFolder("2026");
+    const ids = () => folderRows().map((tr) => tr.dataset.record).join();
+    setValue("admFolderStream", "arts"); check(ids() === "old-1", `arts: ${ids()}`);
+    setValue("admFolderStream", "science"); check(ids() === "old-3", `science: ${ids()}`);
+    setValue("admFolderStream", "none"); check(ids() === "old-2", `none: ${ids()}`);
+    setValue("admFolderStream", "all");
+    setValue("admFolderStatus", "ready"); check(ids() === "old-1,old-3", `ready: ${ids()}`);
+    setValue("admFolderStatus", "incomplete"); check(ids() === "old-2", `incomplete: ${ids()}`);
+    setValue("admFolderStatus", "review"); check(ids() === "old-3", `review: ${ids()}`);
+    setValue("admFolderStatus", "all");
+    setValue("admFolderSort", "name-asc"); check(folderRows().map((tr) => rowText(tr)[1]).join() === "Dana,Neel,Olga", "name sort");
+    setValue("admFolderSort", "date-desc");
+    openFolder("2027");
+    setValue("admFolderSearch", "9999999999"); check(ids() === `${RAVI_ID},${ASHA_ID}`, "phone search");
+    setValue("admFolderSearch", "asha"); check(ids() === ASHA_ID, "name search");
+    setValue("admFolderSearch", "");
+    setValue("admFolderStream", "commerce"); check(ids() === RAVI_ID, "commerce");
+    setValue("admFolderStream", "all");
+  });
+
+  await record("reports: each row opens the report for exactly its registration; Back returns to the folder; PDF works", async () => {
+    openFolder("2027");
     for (const [id, name, direction] of [[ASHA_ID, "Asha", "Science (PCM)"], [RAVI_ID, "Ravi", "Commerce"]]) {
       ops.length = 0;
-      await openRow(id);
+      document.querySelector(`#admFolderBody tr[data-record="${id}"]`).click();
+      await until(() => $("admViewerBody").querySelector(".report-sheet") || $("admViewerStatus").textContent, "report");
+      check(shown().join() === "report" && activeNav() === "reports" && _adminView.registrationId === id, `view: ${shown()}`);
       check(ops.includes(`get studentReports/${id}`), `read by registration ID: ${ops}`);
-      check($("admViewerName").textContent === name && $("admViewerMeta").textContent.includes(id), `viewer heading: ${$("admViewerName").textContent}`);
+      check($("admViewerName").textContent === name && $("admViewerMeta").textContent.includes(id), `heading: ${$("admViewerName").textContent}`);
       const body = $("admViewerBody");
-      check(body.querySelectorAll(".report-sheet").length === 2 && body.querySelectorAll("figure.chart").length === 3 && body.querySelectorAll(".report-outlook-card").length === 5, "the full two-page report, with its charts and five careers");
+      check(body.querySelectorAll(".report-sheet").length === 2 && body.querySelectorAll("figure.chart").length === 3 && body.querySelectorAll(".report-outlook-card").length === 5, "the full two-page report");
       check(body.querySelector(".verdict-direction").textContent === direction, `the right report: ${body.querySelector(".verdict-direction").textContent}`);
-      check(!$("admViewerPdf").disabled, "PDF available");
-      $("admViewerClose").click();
-      check(!visible("admReportViewer") && !$("admViewerBody").children.length, "closed");
+      const fresh = el("div", ""); fresh.append(...reportNodes(withDirection(direction, direction === "Commerce" ? "COMMERCE" : "PCM")));
+      check(body.textContent === fresh.textContent, "differs from the student's report");
+      check($("btnAdminRefresh").offsetParent && $("btnAdminLogout").offsetParent, "Refresh and Logout hidden on the report");
+      backButton().click();
+      check(shown().join() === "folder" && _adminView.folder === "2027" && !$("admViewerBody").children.length, "back to the folder");
     }
-    // Same text as the student sees: the same drawing code, from the same saved report.
-    await openRow(ASHA_ID);
-    const fresh = el("div", ""); fresh.append(...reportNodes(withDirection("Science (PCM)", "PCM")));
-    check($("admViewerBody").textContent === fresh.textContent, "viewer differs from the student's report");
-    $("admViewerClose").click();
+    // The View Report button opens the same report. Then the PDF is made from it.
+    document.querySelector(`#admFolderBody tr[data-record="${ASHA_ID}"] .adm-view-btn`).click();
+    await until(() => !$("admViewerPdf").disabled, "PDF ready");
+    const realClick = HTMLAnchorElement.prototype.click;
+    let downloaded = null;
+    HTMLAnchorElement.prototype.click = function () { downloaded = { name: this.download, href: this.href }; };
+    try { $("admViewerPdf").click(); } finally { HTMLAnchorElement.prototype.click = realClick; }
+    check(downloaded?.name === interviewEngine.PDF_FILENAME && downloaded.href.startsWith("blob:") && $("admViewerStatus").textContent === "PDF ready.", `PDF: ${JSON.stringify(downloaded)}`);
+    backButton().click();
   });
 
-  await record("admin: student report search and filters", async () => {
-    const count = () => $("admReportsBody").querySelectorAll("tr").length;
-    const set = (id, value) => { $(id).value = value; $(id).dispatchEvent(new Event(id === "admReportSearch" ? "input" : "change")); };
-    set("admReportStream", "science"); check(count() === 1, `science: ${count()}`);
-    set("admReportStream", "commerce"); check(count() === 1, "commerce");
-    set("admReportStream", "arts"); check(count() === 0 && $("admReportsEmpty").textContent === "No students match these filters", "arts");
-    set("admReportStream", "all");
-    set("admReportState", "none"); check(count() === 1, "no report yet");
-    set("admReportState", "saved"); check(count() === 2, "saved");
-    set("admReportState", "all");
-    set("admRegState", "admitted"); check(count() === 1, "admitted");
-    set("admRegState", "all");
-    set("admReportSearch", "nashik"); check(count() === 1, "search city");
-    set("admReportSearch", "9999"); check(count() === 3, "search phone");
-    set("admReportSearch", "");
+  await record("reports: an older report opens in its existing view; Back, Refresh and Logout there", async () => {
+    openFolder("2026");
+    document.querySelector('#admFolderBody tr[data-record="old-1"]').click(); await wait(5);
+    check(visible("dashboard") && !visible("adminDashboard") && $("dsStudentName").textContent === "Olga · Olga" && $("dhStream").textContent === "Arts / Humanities", "older report");
+    check(visible("btnBackAdmin") && $("btnBackAdmin").textContent === "← 2026 Admissions" && visible("btnLegacyRefresh") && visible("btnLegacyLogout") && !visible("btnRestart"), "admin buttons on the older report");
+    ops.length = 0;
+    $("btnLegacyRefresh").click(); await wait(10);
+    check(ops.includes("get completedSessions/old-1") && visible("dashboard"), `refresh: ${ops}`);
+    $("btnBackAdmin").click(); await wait(10);
+    check(visible("adminDashboard") && !visible("dashboard") && shown().join() === "folder" && _adminView.folder === "2026" && !visible("btnLegacyRefresh"), "back to 2026 Admissions");
   });
 
-  await record("admin: a report that does not match its registration, or cannot be read, is not shown", async () => {
-    showReports([], [storedReport(ASHA_ID, "Asha", "Science (PCM)", "PCM", { registrationId: RAVI_ID }), storedReport(RAVI_ID, "Ravi", "Commerce", "COMMERCE", { report: "{not json" })]);
-    await openRow(ASHA_ID);
-    check(!$("admViewerBody").children.length && $("admViewerStatus").textContent.includes("does not match"), `mismatch: ${$("admViewerStatus").textContent}`);
-    await openRow(RAVI_ID);
-    check(!$("admViewerBody").children.length && $("admViewerStatus").textContent.includes("cannot show") && $("admViewerPdf").disabled, "unreadable");
-    $("admViewerClose").click();
-    check([...$("admReportsBody").querySelectorAll("td:nth-child(6)")].every((c) => c.textContent === "Record deleted"), "report without a registration");
-    docs.studentReports = []; docs.sessionRequests = [];
+  await record("Refresh keeps the view, folder, tab, search and filters, and keeps the admin signed in", async () => {
+    const refresh = async () => { ops.length = 0; $("btnAdminRefresh").click(); await wait(10); };
+    showAdminView("history");
+    document.querySelector('[data-history-tab="approved"]').click(); setValue("admHistorySearch", "olga");
+    await refresh();
+    check(shown().join() === "history" && _historyTab === "approved" && $("admHistorySearch").value === "olga" && _adminUid === "boss" && !ops.includes("signOut"), `history: ${shown()} ${ops}`);
+    check(document.querySelector('[data-history-tab="approved"]').classList.contains("active"), "tab kept");
+    setValue("admHistorySearch", ""); document.querySelector('[data-history-tab="all"]').click();
+    openFolder("2026"); setValue("admFolderStream", "arts");
+    await refresh();
+    check(shown().join() === "folder" && _adminView.folder === "2026" && $("admFolderStream").value === "arts" && folderRows().length === 1, "folder kept");
+    setValue("admFolderStream", "all");
+    for (const view of ["home", "reports"]) { showAdminView(view); await refresh(); check(shown().join() === view, `${view} kept`); }
+    openFolder("2027");
+    document.querySelector(`#admFolderBody tr[data-record="${RAVI_ID}"]`).click();
+    await until(() => $("admViewerBody").querySelector(".report-sheet"), "report");
+    await refresh();
+    await until(() => $("admViewerBody").querySelector(".report-sheet"), "report after refresh");
+    check(shown().join() === "report" && ops.includes(`get studentReports/${RAVI_ID}`) && $("admViewerName").textContent === "Ravi", `report refresh: ${ops}`);
+    check(ops.includes("watch settings/access") && !visible("adminToast") === false, "data reloaded, with the refreshed message");
+    backButton().click();
   });
 
-  await surface("admin: student report row", (v) => {
-    docs.sessionRequests = [];
-    docs.studentReports = [{ id: "HostileRegistration1", data: { registrationId: "HostileRegistration1", name: v, age: v, city: v, phone: v, stream: v, streamId: v, report: "{}" } }];
-    listenStudentReports();
-    return $("admReportsBody");
+  await record("reports: a record that names another admissions year is kept in 2027 and flagged, never moved", () => {
+    loadReports([storedReport(ASHA_ID, "Asha", "Science (PCM)", "PCM", { admissionYear: 2028 })], []);
+    openFolder("2027");
+    check(folderRows().length === 1 && rowText(folderRows()[0])[6].includes("Needs review") && visible("admFolderReview"), "flagged");
+  });
+
+  await record("reports: a report that does not match its registration, or cannot be read, is not shown", async () => {
+    loadReports([storedReport(ASHA_ID, "Asha", "Science (PCM)", "PCM", { registrationId: RAVI_ID }), storedReport(RAVI_ID, "Ravi", "Commerce", "COMMERCE", { report: "{not json" })], []);
+    openFolder("2027");
+    for (const [id, words] of [[ASHA_ID, "does not match"], [RAVI_ID, "cannot show"]]) {
+      document.querySelector(`#admFolderBody tr[data-record="${id}"]`).click();
+      await until(() => $("admViewerStatus").textContent, "message");
+      check(!$("admViewerBody").children.length && $("admViewerStatus").textContent.includes(words) && $("admViewerPdf").disabled, `${id}: ${$("admViewerStatus").textContent}`);
+      backButton().click();
+    }
+  });
+
+  await record("admin: one malformed record does not hide the others", () => {
+    const bad = { name: { a: 1 }, city: [1], age: {}, phone: null, email: true, scores: "x", reportData: { streamRecommendation: { toLowerCase: 1 } }, completedAt: { toDate: "x" }, pool: "x", ranked: {} };
+    loadReports([{ id: "BadRegistration00001", data: { ...bad, stream: { a: 1 }, updatedAt: { toDate: () => "x" } } }, storedReport(ASHA_ID, "Asha", "Science (PCM)", "PCM")],
+      [{ id: "a", data: bad }, { id: "b", data: older("Good") }, { id: "c", data: {} }],
+      ["pending", "approved"].flatMap((status) => [{ id: `a-${status}`, data: { ...bad, status, createdAt: { toDate: 1 } } }, { id: `b-${status}`, data: request("Good", status) }]));
+    openFolder("2026"); check(folderRows().length === 3, `older rows: ${folderRows().length}`);
+    openFolder("2027"); check(folderRows().length === 2, "current rows");
+    showAdminView("history"); check(historyRows().length === 4, "history rows");
+    showAdminView("home"); check(document.querySelectorAll(".adm-req-card").length === 2, "pending cards");
+  });
+
+  await surface("admin: 2026 folder row", (v) => {
+    loadReports([], [{ id: "real-0", data: older(v, { reportData: report(v) }) }]);
+    openFolder("2026");
+    return $("admFolderBody");
+  }, { times: 5 }); // name, age, city, phone, stream
+  await surface("admin: 2027 folder row", (v) => {
+    loadReports([{ id: "HostileRegistration1", data: { registrationId: "HostileRegistration1", name: v, age: v, city: v, phone: v, stream: v, streamId: v, report: "{}", updatedAt: onDay(1) } }], []);
+    openFolder("2027");
+    return $("admFolderBody");
   }, { times: 5 });
-  await surface("admin: student report viewer heading", async (v) => {
+  await surface("admin: report heading", async (v) => {
     docs.studentReports = [{ id: "HostileRegistration1", data: { registrationId: "HostileRegistration1", name: v, age: v, city: v, phone: v, email: v, report: JSON.stringify(sampleReport) } }];
+    showAdminView("report", { folder: "2027", registrationId: "HostileRegistration1" });
     await openRegistrationReport("HostileRegistration1");
     return $("admViewerName").parentNode;
   }, { times: 5 });
-  closeReportViewer();
+  await surface("admin: opened older report", (v) => {
+    loadReports([], [{ id: "real-0", data: older(v) }]);
+    openFolder("2026");
+    document.querySelector("#admFolderBody tr.is-openable").click();
+    check(!$("dashboard").classList.contains("hidden"), "row click did not open the report");
+    check($("dsStudentName").textContent === `${v} · ${v}`, "report heading");
+    return $("dashContent");
+  }, { times: 15 });
+  showAdminView("home");
   docs.studentReports = [];
 
   await record("admin: malformed stored report still opens and back button works", async () => {

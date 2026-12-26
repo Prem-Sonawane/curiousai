@@ -30,7 +30,7 @@ A person is an admin if, and only if, a document exists at `admins/{their UID}`.
 | Rejected student tries again | Could resubmit | The rejection applies to that registration. A new OTP makes a new registration, which needs a new decision (see section 8) |
 | Two students sharing one phone number | The second replaced the first | Each student gets their own registration, decision and report |
 | Non-admin logs in on the admin form | Dashboard opened | Blocked and signed out |
-| Report saving | Browser wrote it, and any signed-in user could read all reports | Saved by the server for that registration, readable only by admins, in **Student Reports** on the dashboard (section 9). Switched off in the page until the wording is updated. Admins can still open older stored reports |
+| Report saving | Browser wrote it, and any signed-in user could read all reports | Saved by the server for that registration, readable only by admins, under **Generated Reports → 2027 Admissions** on the dashboard (section 9). Switched off in the page until the wording is updated. Admins can still open older stored reports |
 
 The app now also limits name (100 characters), city (150) and email (254), and accepts only whole-number ages from 10 to 20.
 
@@ -156,12 +156,13 @@ The tests use a local emulator and a made-up project ID that cannot reach live F
 
 **Duplicates.** One document per registration. A repeat (a double tap, a retry, or the student changing their careers and seeing a new report) updates that document: the latest report is kept, `createdAt` stays, `saveCount` goes up. Refreshing the page ends the session; signing in again makes a new registration, which gets its own report.
 
-**Who can read.** Only admins, in the dashboard's **Student Reports** section. It lists every registration (name, age, city, registration date, verified phone, registration status, recommended stream, whether a report is saved, and when), with search and filters by stream, report status and registration status. Clicking a row opens the report saved for that registration ID, drawn with the same code and styles the student saw, with the same PDF download. Students cannot read any report, not even their own. No browser can write or delete one.
+**Who can read.** Only admins, on the dashboard under **Generated Reports**, which has two folders. **2027 Admissions** lists every report saved here; **2026 Admissions** lists the older `completedSessions` records. The folder comes from where a record is stored, never from today's date. Older records without a completion date are marked "Needs review" instead of being filed silently. Nothing is copied or written to sort them. Each folder lists date, name, age, city or school, phone, recommended stream and report status, with search, filters and sorting. Clicking a row opens the report for that registration ID, drawn with the same code and styles the student saw, with the same PDF download. Every registration, with or without a report, is listed under **Session Request History**. Students cannot read any report, not even their own. No browser can write or delete one.
 
 **Not covered.**
 - Reports from before this change were never stored and cannot be recovered. Those registrations show "Not completed".
 - The report is built in the student's browser. The server checks its shape, not that its contents came from real answers, so a student with technical skill could save a made-up report for their own registration.
-- Records in `completedSessions` from the previous app version are untouched, in "Older Completed Sessions".
+- Records in `completedSessions` from the previous app version are untouched, in "2026 Admissions".
+- A later admissions cycle (2028) needs a rule for telling it apart from 2027. The simplest is for `/api/report` to store an `admissionYear` field. The dashboard already reads that field if present, and flags any year other than 2027 for review.
 
 ### Before switching saving on
 
@@ -189,7 +190,7 @@ Once reports are saved, the first is false and the second is misleading. Both ar
 8. On a preview deployment, with Firebase test phone numbers:
    - Verify the same number twice: two new pending registrations, and no picker screen.
    - Approve one: only that one gets in. Turn Allow All on: a third verification is admitted at once; turn it off: the next one waits.
-   - With saving switched on (after the wording change), finish a report for two registrations on the same number. Both appear in Student Reports, each opening its own report. Finish one again: still one row.
+   - With saving switched on (after the wording change), finish a report for two registrations on the same number. Both appear in Generated Reports → 2027 Admissions, each opening its own report. Finish one again: still one row.
    - Check that `/api/report` without a sign-in returns 401.
 
 **If something goes wrong:** remove `FIREBASE_SERVICE_ACCOUNT` from Vercel and redeploy. Saves then fail with "not configured", the student sees no difference, and nothing else changes. Keep the new rules.
