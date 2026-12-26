@@ -332,7 +332,7 @@
       <div class="sec-head">
         <div class="sec-badge">MODULE 04</div>
         <h2 class="sec-title">Your Career Report</h2>
-        <p class="sec-desc">Made on this device from your answers. It is not saved anywhere, so download the PDF if you want to keep it.</p>
+        <p class="sec-desc">Your report is securely saved in CuriousAI so authorised administrators can access it. You can also download a PDF copy for your records.</p>
       </div>
       <div class="report-page">
         <div class="report-actions hidden" id="reportActions">
@@ -365,6 +365,8 @@
     </nav>
     <div class="ds-foot">
       <button class="btn-back-admin hidden" id="btnBackAdmin">← Admin Dashboard</button>
+      <button class="btn-back-admin hidden" id="btnLegacyRefresh" type="button">↻ Refresh</button>
+      <button class="btn-back-admin hidden" id="btnLegacyLogout" type="button">↩ Logout</button>
       <button class="btn-restart" id="btnRestart">↺ New Session</button>
     </div>
   </div>
@@ -505,51 +507,6 @@
   </div>
 </div>
 
-<!-- ══════════ WHO IS USING CURIOUSAI? ══════════
-     Shown after OTP only when this phone number already has registrations. Several students
-     may share one phone, so a new registration is never replaced by an earlier one. -->
-<div id="registrationScreen" class="onboarding hidden" style="position:fixed;inset:0;z-index:8500;">
-  <div class="ob-left">
-    <div class="ob-grid"></div>
-    <div class="ob-corner-glow"></div>
-    <div class="ob-hero">
-      <div class="ob-logo-wrap">
-        <div class="ob-logo-ring"></div>
-        <img src="https://i.postimg.cc/pdx6CC83/Gemini-Generated-Image-rooaqqrooaqqrooa-removebg-preview.png" alt="Curious AI" class="ob-logo"/>
-        <div class="ob-logo-pulse"></div>
-      </div>
-      <div class="ob-wordblock">
-        <div class="ob-name">CURIOUS<span>AI</span></div>
-        <div class="ob-tagline-line"><span class="ob-tl-bar"></span><span class="ob-tagline">Career Intelligence Platform</span><span class="ob-tl-bar"></span></div>
-      </div>
-    </div>
-    <div class="ob-pitch">
-      <h1><em>Who</em> is<br/>joining?</h1>
-    </div>
-  </div>
-  <div class="ob-right">
-    <div class="ob-card">
-      <div class="ob-card-top">
-        <span class="ob-card-badge">PHONE VERIFIED</span>
-        <div class="ob-live-dot"></div>
-      </div>
-      <h2>Who is using CuriousAI now?</h2>
-      <p class="otp-sent-msg">This phone number has been used to register before. Choose a new registration for the student you just entered, or continue an earlier registration.</p>
-      <div class="wait-details" id="regNewDetails"></div>
-      <button id="btnNewRegistration" class="ob-btn">
-        <span>Register as a new student</span>
-        <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      </button>
-      <p class="reg-list-title">Or continue an earlier registration:</p>
-      <div class="reg-list" id="regExisting"></div>
-      <p class="ob-err" id="regErr"></p>
-      <div class="otp-footer-row">
-        <button id="btnRegBack" class="ob-admin-btn" style="margin-top:0;">← Back</button>
-      </div>
-    </div>
-  </div>
-</div>
-
 <!-- ══════════ WAITING SCREEN ══════════ -->
 <div id="waitingScreen" class="onboarding hidden" style="position:fixed;inset:0;z-index:8000;">
   <div class="ob-left">
@@ -643,9 +600,12 @@
   </div>
 </div>
 
-<!-- ══════════ ADMIN DASHBOARD ══════════ -->
+<!-- ══════════ ADMIN DASHBOARD ══════════
+     One header (brand, statistics, Allow all, Refresh, Logout, section navigation) and one
+     visible view at a time: home (pending requests and the report folders), request history,
+     the two admissions folders, one folder's reports, and one student's report. -->
 <div id="adminDashboard" class="adm-dashboard hidden">
-  <div class="adm-header">
+  <header class="adm-header">
     <div class="adm-header-left">
       <img src="https://i.postimg.cc/pdx6CC83/Gemini-Generated-Image-rooaqqrooaqqrooa-removebg-preview.png" alt="" class="sb-logo" style="width:36px;height:36px"/>
       <div>
@@ -653,105 +613,176 @@
         <div class="adm-subtitle">Career Guidance Sessions — Curious AI</div>
       </div>
     </div>
-    <div class="adm-header-right">
-      <div class="adm-stat-group">
-        <div class="adm-stat"><span class="adm-stat-v" id="admTotalCount">0</span><span class="adm-stat-l">Total Students</span></div>
-        <div class="adm-stat-sep"></div>
-        <div class="adm-stat"><span class="adm-stat-v" id="admCompleteCount">0</span><span class="adm-stat-l">Reports Ready</span></div>
-        <div class="adm-stat-sep"></div>
-        <div class="adm-stat"><span class="adm-stat-v" id="admSciCount">0</span><span class="adm-stat-l">Science</span></div>
-        <div class="adm-stat-sep"></div>
-        <div class="adm-stat"><span class="adm-stat-v" id="admApprovedCount">0</span><span class="adm-stat-l">Approved</span></div>
-        <div class="adm-stat-sep"></div>
-        <div class="adm-stat"><span class="adm-stat-v" id="admRejectedCount">0</span><span class="adm-stat-l">Rejected</span></div>
-      </div>
-      <!-- "Allow all students": a global setting in Firestore (settings/access). Admins only. -->
-      <div class="adm-allow" id="admAllowAll">
-        <label class="adm-switch">
-          <input type="checkbox" id="allowAllToggle" role="switch" disabled aria-describedby="allowAllState"/>
-          <span class="adm-switch-track" aria-hidden="true"></span>
-          <span class="adm-allow-title">Allow all students</span>
-        </label>
-        <div class="adm-allow-state" id="allowAllState" aria-live="polite">Loading…</div>
-      </div>
-      <button class="adm-logout btn-admin-refresh" id="btnAdminRefresh">
-        <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" width="13" height="13"><path d="M4 4v5h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 10A6 6 0 104.93 6.07L4 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <div class="adm-stat-group">
+      <div class="adm-stat"><span class="adm-stat-v" id="admTotalCount">0</span><span class="adm-stat-l">Total Students</span></div>
+      <div class="adm-stat-sep"></div>
+      <div class="adm-stat"><span class="adm-stat-v" id="admCompleteCount">0</span><span class="adm-stat-l">Reports Ready</span></div>
+      <div class="adm-stat-sep"></div>
+      <div class="adm-stat"><span class="adm-stat-v" id="admSciCount">0</span><span class="adm-stat-l">Science</span></div>
+      <div class="adm-stat-sep"></div>
+      <div class="adm-stat"><span class="adm-stat-v" id="admApprovedCount">0</span><span class="adm-stat-l">Approved</span></div>
+      <div class="adm-stat-sep"></div>
+      <div class="adm-stat"><span class="adm-stat-v" id="admRejectedCount">0</span><span class="adm-stat-l">Rejected</span></div>
+    </div>
+    <!-- "Allow all students": a global setting in Firestore (settings/access). Admins only. -->
+    <div class="adm-allow" id="admAllowAll">
+      <label class="adm-switch">
+        <input type="checkbox" id="allowAllToggle" role="switch" disabled aria-describedby="allowAllState"/>
+        <span class="adm-switch-track" aria-hidden="true"></span>
+        <span class="adm-allow-title">Allow all students</span>
+      </label>
+      <div class="adm-allow-state" id="allowAllState" aria-live="polite">Loading…</div>
+    </div>
+    <div class="adm-header-actions">
+      <button class="adm-logout btn-admin-refresh" id="btnAdminRefresh" type="button">
+        <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" width="13" height="13" aria-hidden="true"><path d="M4 4v5h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 10A6 6 0 104.93 6.07L4 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         Refresh
       </button>
-      <button class="adm-logout" id="btnAdminLogout">↩ Logout</button>
+      <button class="adm-logout" id="btnAdminLogout" type="button">↩ Logout</button>
     </div>
-  </div>
-  <div class="adm-body">
-    <!-- ══ PENDING REQUESTS SECTION ══ -->
-    <div class="adm-pending-section" id="admPendingSection">
-      <div class="adm-pending-header">
-        <div class="adm-pending-title">
-          <span class="adm-pending-icon">⏳</span>
-          Pending Session Requests
-          <span class="adm-pending-badge" id="pendingBadge">0</span>
+    <nav class="adm-nav" aria-label="Admin sections">
+      <button class="adm-nav-btn" id="admNavHistory" type="button" data-admin-go="history">Session Request History</button>
+      <button class="adm-nav-btn" id="admNavReports" type="button" data-admin-go="reports">Generated Reports</button>
+    </nav>
+  </header>
+
+  <main class="adm-body">
+    <!-- ══ HOME: pending requests, then the entry to the report folders ══ -->
+    <section class="adm-view" id="admViewHome" aria-labelledby="admHomeTitle">
+      <div class="adm-pending-section" id="admPendingSection">
+        <div class="adm-pending-header">
+          <h2 class="adm-pending-title" id="admHomeTitle">
+            <span class="adm-pending-icon" aria-hidden="true">⏳</span>
+            Pending Session Requests
+            <span class="adm-pending-badge" id="pendingBadge">0</span>
+          </h2>
+          <p class="adm-pending-sub">New requests appear here in real time. Approve or reject each student.</p>
         </div>
-        <p class="adm-pending-sub">New requests appear here in real time. Approve or reject each student.</p>
-      </div>
-      <div id="pendingRequestsGrid" class="adm-pending-grid">
-        <div class="adm-pending-empty" id="pendingEmpty">
-          <span style="font-size:2rem;">✅</span>
-          <p>No pending requests right now</p>
-        </div>
-      </div>
-    </div>
-    <!-- ══ HISTORY SECTION ══ -->
-    <div class="adm-history-section" id="admHistorySection">
-      <div class="adm-history-heading">Session Request History</div>
-      <div class="adm-history-tabs">
-        <button class="adm-history-tab active" id="admTabApproved">Approved</button>
-        <button class="adm-history-tab" id="admTabRejected">Rejected</button>
-      </div>
-      <div id="admHistoryGrid" class="adm-pending-grid">
-        <div class="adm-history-empty" id="historyEmpty">No records yet</div>
-      </div>
-    </div>
-    <!-- ══ DIVIDER ══ -->
-    <div class="adm-section-divider">
-      <span>Completed Sessions</span>
-    </div>
-    <div class="adm-search-bar">
-      <div class="adm-search-wrap">
-        <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.7"/><path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-        <input type="text" id="admSearch" placeholder="Search by name, city, email…" class="adm-search-input"/>
-      </div>
-      <div class="adm-filter-pills">
-        <button class="adm-pill active" data-filter="all">All</button>
-        <button class="adm-pill" data-filter="complete">Report Ready</button>
-        <button class="adm-pill" data-filter="science">Science</button>
-        <button class="adm-pill" data-filter="commerce">Commerce</button>
-        <button class="adm-pill" data-filter="arts">Arts</button>
-      </div>
-      <div class="adm-sort-wrap">
-        <button class="adm-sort-btn" id="admSortBtn">
-          <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" width="13" height="13"><path d="M3 5h14M6 10h8M9 15h2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-          <span id="admSortLabel">Sort By</span>
-          <svg class="adm-sort-chevron" viewBox="0 0 20 20" fill="none" width="11" height="11"><path d="M5 7l5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-        <div class="adm-sort-dropdown hidden" id="admSortDropdown">
-          <button class="adm-sort-option" data-sort="none">
-            <span class="adm-sort-opt-icon">&#9783;</span> Default (Latest First)
-          </button>
-          <button class="adm-sort-option" data-sort="stream">
-            <span class="adm-sort-opt-icon">&#127891;</span> Sort by Stream
-          </button>
-          <button class="adm-sort-option" data-sort="date">
-            <span class="adm-sort-opt-icon">&#128197;</span> Sort by Date
-          </button>
+        <div id="pendingRequestsGrid" class="adm-pending-grid">
+          <div class="adm-pending-empty" id="pendingEmpty">
+            <span style="font-size:2rem;" aria-hidden="true">✅</span>
+            <p>No pending requests right now.</p>
+          </div>
         </div>
       </div>
-    </div>
-    <div class="adm-empty hidden" id="admEmpty">
-      <div class="adm-empty-icon">🗂</div>
-      <div class="adm-empty-title">No student sessions yet</div>
-      <div class="adm-empty-sub">Student records will appear here once sessions are completed.</div>
-    </div>
-    <div class="adm-grid" id="admGrid"></div>
-  </div>
+      <div class="adm-panel">
+        <div class="adm-panel-head">
+          <h2 class="adm-h2">Generated Reports</h2>
+          <button class="adm-link-btn" type="button" data-admin-go="reports">Open Generated Reports →</button>
+        </div>
+        <div class="adm-folder-tiles" id="admHomeFolders"></div>
+      </div>
+    </section>
+
+    <!-- ══ SESSION REQUEST HISTORY: every registration ══ -->
+    <section class="adm-view hidden" id="admViewHistory" aria-labelledby="admHistoryTitle">
+      <div class="adm-view-head">
+        <button class="adm-back" type="button" data-admin-back>← Back</button>
+        <div>
+          <h2 class="adm-h2" id="admHistoryTitle">Session Request History</h2>
+          <p class="adm-sub">Every registration, with its original date and current decision, whether or not a report was made.</p>
+        </div>
+      </div>
+      <div class="adm-tabs" role="tablist" aria-label="Registration status">
+        <button class="adm-tab active" type="button" role="tab" aria-selected="true" data-history-tab="all">All <span class="adm-tab-count" id="histCountAll">0</span></button>
+        <button class="adm-tab" type="button" role="tab" aria-selected="false" data-history-tab="pending">Pending <span class="adm-tab-count" id="histCountPending">0</span></button>
+        <button class="adm-tab" type="button" role="tab" aria-selected="false" data-history-tab="approved">Approved <span class="adm-tab-count" id="histCountApproved">0</span></button>
+        <button class="adm-tab" type="button" role="tab" aria-selected="false" data-history-tab="rejected">Rejected <span class="adm-tab-count" id="histCountRejected">0</span></button>
+      </div>
+      <div class="adm-toolbar">
+        <div class="adm-search-wrap">
+          <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" width="16" height="16" aria-hidden="true"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.7"/><path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <input type="search" id="admHistorySearch" class="adm-search-input" placeholder="Search name, phone, email, city or school…" aria-label="Search registrations"/>
+        </div>
+        <select id="admHistorySort" class="adm-select" aria-label="Sort registrations">
+          <option value="date-desc">Newest first</option>
+          <option value="date-asc">Oldest first</option>
+          <option value="name-asc">Name A–Z</option>
+          <option value="name-desc">Name Z–A</option>
+        </select>
+      </div>
+      <div class="adm-table-wrap">
+        <table class="adm-table" id="admHistoryTable">
+          <thead><tr><th scope="col">Registration Date</th><th scope="col">Student Name</th><th scope="col">Age</th><th scope="col">City / School</th><th scope="col">Phone Number</th><th scope="col">Email</th><th scope="col">Registration Status</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="admHistoryBody"></tbody>
+        </table>
+      </div>
+      <p class="adm-empty-row" id="admHistoryEmpty">No registrations yet.</p>
+    </section>
+
+    <!-- ══ GENERATED REPORTS: the two admissions folders ══ -->
+    <section class="adm-view hidden" id="admViewReports" aria-labelledby="admReportsTitle">
+      <div class="adm-view-head">
+        <button class="adm-back" type="button" data-admin-back>← Back</button>
+        <div>
+          <h2 class="adm-h2" id="admReportsTitle">Generated Reports</h2>
+          <p class="adm-sub">Reports by admissions cycle. Open a folder to see its students.</p>
+        </div>
+      </div>
+      <div class="adm-folder-tiles" id="admReportFolders"></div>
+    </section>
+
+    <!-- ══ ONE ADMISSIONS FOLDER ══ -->
+    <section class="adm-view hidden" id="admViewFolder" aria-labelledby="admFolderTitle">
+      <div class="adm-view-head">
+        <button class="adm-back" type="button" data-admin-back>← Back</button>
+        <div>
+          <h2 class="adm-h2" id="admFolderTitle"></h2>
+          <p class="adm-sub" id="admFolderSub"></p>
+        </div>
+      </div>
+      <p class="adm-review-note hidden" id="admFolderReview" role="note"></p>
+      <div class="adm-toolbar">
+        <div class="adm-search-wrap">
+          <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" width="16" height="16" aria-hidden="true"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.7"/><path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <input type="search" id="admFolderSearch" class="adm-search-input" placeholder="Search name, city, school or phone…" aria-label="Search reports"/>
+        </div>
+        <select id="admFolderStream" class="adm-select" aria-label="Recommended stream">
+          <option value="all">All streams</option>
+          <option value="science">Science</option>
+          <option value="commerce">Commerce</option>
+          <option value="arts">Arts / Humanities</option>
+          <option value="none">No stream recorded</option>
+        </select>
+        <select id="admFolderStatus" class="adm-select" aria-label="Report status">
+          <option value="all">All statuses</option>
+          <option value="ready">Report ready</option>
+          <option value="incomplete">Incomplete</option>
+          <option value="review">Needs review</option>
+        </select>
+        <select id="admFolderSort" class="adm-select" aria-label="Sort reports">
+          <option value="date-desc">Newest first</option>
+          <option value="date-asc">Oldest first</option>
+          <option value="name-asc">Name A–Z</option>
+          <option value="name-desc">Name Z–A</option>
+        </select>
+      </div>
+      <div class="adm-table-wrap">
+        <table class="adm-table" id="admFolderTable">
+          <thead><tr><th scope="col">Date</th><th scope="col">Student Name</th><th scope="col">Age</th><th scope="col">City / School</th><th scope="col">Phone Number</th><th scope="col">Recommended Stream</th><th scope="col">Report Status</th><th scope="col">Action</th></tr></thead>
+          <tbody id="admFolderBody"></tbody>
+        </table>
+      </div>
+      <p class="adm-empty-row" id="admFolderEmpty">No reports in this folder yet.</p>
+    </section>
+
+    <!-- ══ ONE STUDENT'S REPORT (2027 Admissions) ══
+         The same sheets, sections and charts the student saw, drawn from the saved report. -->
+    <section class="adm-view hidden adm-report-viewer" id="admReportViewer" aria-labelledby="admViewerName">
+      <div class="adm-viewer-bar">
+        <button class="adm-back" type="button" data-admin-back>← Back</button>
+        <div class="adm-viewer-who">
+          <div class="adm-viewer-name" id="admViewerName"></div>
+          <div class="adm-viewer-meta" id="admViewerMeta"></div>
+        </div>
+        <div class="adm-viewer-actions">
+          <button class="report-download" id="admViewerPdf" type="button">Download as PDF</button>
+        </div>
+      </div>
+      <p class="adm-viewer-status" id="admViewerStatus" role="status"></p>
+      <div class="report-page"><div class="report-body" id="admViewerBody"></div></div>
+    </section>
+  </main>
 </div>
 
 <div id="adminToast" class="adm-toast hidden">Dashboard refreshed ✓</div>

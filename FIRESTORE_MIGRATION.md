@@ -2,7 +2,7 @@
 
 For whoever manages the Firebase project and deploys the app.
 
-> **Do not deploy `firestore.rules` until this branch has been reviewed.** The app on this branch **no longer saves reports at all**. It makes them on the student's device, and the student can download a PDF. Deploying the rules therefore loses nothing, but staff will not see new reports until the server endpoint in [section 6](#6-still-to-build-server-endpoint-for-reports) exists.
+> **Do not deploy `firestore.rules` until this branch has been reviewed.** Reports are saved by the server endpoint `/api/report` into `studentReports` ([section 9](#9-student-reports-saved-by-the-server)). Saving is **switched off in the page** until the report page's wording is updated, so until then admins see each registration with "Not completed".
 
 Nothing in this repository deploys rules automatically. `firebase.json` is for local tests and is not linked to any Firebase project.
 
@@ -10,9 +10,10 @@ Nothing in this repository deploys rules automatically. `firebase.json` is for l
 
 | Data | Student | Admin (on the allowlist) | Anyone else |
 |---|---|---|---|
-| `sessionRequests/{id}`, one per student registration | Create new ones, as pending, with the phone number they verified (up to 50 per phone). Read and list only their own phone's. Never change or delete one | Read, list, approve, reject, delete. Cannot change the owner or the student's details | Nothing |
+| `sessionRequests/{id}`, one per student registration | Create new ones, as pending, with the phone number they verified (up to 50 per phone). Read one their phone made. Never list, change or delete one | Read, list, approve, reject, delete. Cannot change the owner or the student's details | Nothing |
+| `studentReports/{registrationId}` | Nothing, not even their own | Read and list. **Cannot create, edit or delete** | Nothing. Only `/api/report` writes, with a service account |
 | `registrationCounts/{uid}` | Add 1 when registering a student (in the same write) | Read, list, delete (to reset the limit) | Nothing |
-| `completedSessions` | Nothing | Read, list, delete. **Cannot create or edit** | Nothing |
+| `completedSessions` (older app version) | Nothing | Read, list, delete. **Cannot create or edit** | Nothing |
 | `settings/access` ("Allow all students") | Read only | Read, and change it with a recorded new version (`allowAll`, `updatedAt`, `updatedBy`, `version`). Cannot delete it | Nothing |
 | Other `settings` documents | Nothing | Read and write | Nothing |
 | `admins/{uid}` | Check only whether their own entry exists | Same | Nothing |
@@ -25,11 +26,11 @@ A person is an admin if, and only if, a document exists at `admins/{their UID}`.
 | Situation | Before | After |
 |---|---|---|
 | Auto-approve | Could let students straight in, by having their own browser write "approved" | Replaced by **Allow all students** (admin dashboard switch, stored in `settings/access`). While it is on, a new student's request is still "pending" but marked `autoAdmitted`, which the rules accept only while the switch is on, and the server lets them in. Turning it on or off never changes an existing request. While it is off, an admin must approve every new student |
-| Approved student signs in again | Sent a new request each time | After OTP, chooses their own registration under "Continue an earlier registration" and goes straight in, with the details first approved |
-| Rejected student tries again | Could resubmit | Sees the rejection if they continue that registration. They can also register again as a new student, which needs a new decision (see section 8) |
-| Two students sharing one phone number | The second replaced the first | Each student gets their own registration and their own decision. After OTP, the page asks who is using it. It never enters an earlier registration by itself |
+| Student verifies their phone again | Sent a new request each time | **Always a new registration**, with the details just typed. It needs its own decision: an admin's approval, or "Allow all students" being on. Earlier registrations are never shown or reused |
+| Rejected student tries again | Could resubmit | The rejection applies to that registration. A new OTP makes a new registration, which needs a new decision (see section 8) |
+| Two students sharing one phone number | The second replaced the first | Each student gets their own registration, decision and report |
 | Non-admin logs in on the admin form | Dashboard opened | Blocked and signed out |
-| Report saving | Browser wrote it, and any signed-in user could read all reports | **Not saved anywhere.** The report is made on the student's device, and they can download the PDF. Admins can still open older stored reports |
+| Report saving | Browser wrote it, and any signed-in user could read all reports | Saved by the server for that registration, readable only by admins, under **Generated Reports → 2027 Admissions** on the dashboard (section 9). Switched off in the page until the wording is updated. Admins can still open older stored reports |
 
 The app now also limits name (100 characters), city (150) and email (254), and accepts only whole-number ages from 10 to 20.
 
@@ -96,22 +97,9 @@ Earlier versions of this guide offered a choice, because deploying the rules wou
 
 **Recommendation:** review this branch, then deploy the app and rules together as described in section 4.
 
-## 6. Still to build: server endpoint for reports
+## 6. Server endpoint for reports
 
-Reports must be saved by the server, not the browser. A browser cannot prove a report is genuine. The endpoint should:
-
-1. Accept a request only with a valid Firebase ID token, and verify it with the Admin SDK.
-2. Take the student's UID **from the token**, never from the request body.
-3. Check that the student's registration, `sessionRequests/{id}`, belongs to that UID and is approved. Several students can share one UID (section 8).
-4. Validate every field's type and size, and recalculate scores where possible.
-5. Save with the Admin SDK and a server timestamp. Retrying must not create duplicates.
-6. Tell the student clearly if saving failed.
-
-It needs a Firebase service account stored as a secret in Vercel, never in the repository or any file in `public/`. The Admin SDK bypasses these rules, so the endpoint must do its own checks.
-
-The old `saveSessionToAdmin()` has been removed, so the app needs a new call to this endpoint. Ask for the student's and parent's consent before storing anything. Keep `allow create, update: if false` in the rules.
-
-**These rules do not protect the API.** `/api/stt` and `/api/tts` still accept requests from anyone, and an unapproved person could call them directly. That is a separate fix (F-02). The old public `/api/gemini` route has been deleted.
+Built: `/api/report`, described in [section 9](#9-student-reports-saved-by-the-server). It replaces the plan that was here.
 
 ## 7. Running the rules tests
 
@@ -129,23 +117,82 @@ The tests use a local emulator and a made-up project ID that cannot reach live F
 **Now:**
 
 - Each student registration is its own document, `sessionRequests/{id}`, where `{id}` is 20 random letters and digits. It stores `registrationId` (the same ID) and `uid` (the phone account that made it). The phone number must still be the one verified by OTP.
-- After OTP, if the phone has earlier registrations, the page asks **Who is using CuriousAI now?** The default is a new registration with the details just typed. An earlier registration is used only if someone picks it.
+- **Every OTP verification creates a new registration**, with the details just typed. The page never looks up, shows or reuses an earlier registration, and nothing from one (name, age, email, city, status, approval or `autoAdmitted`) is copied. The "Who is using CuriousAI now?" screen of the first version of this change has been removed, and phones can no longer list their registrations.
 - The page tells the server which registration it is using (`X-Registration-Id`). The server checks that it belongs to the signed-in phone and reads that registration's own decision. One student's approval never admits another, and without the header nobody is let in.
 - Admins decide each registration separately, as before. "Allow all students" marks only the registration being created.
 - `registrationCounts/{uid}` counts a phone's registrations, so one OTP cannot create them without limit. The limit is 50. To allow more, delete that phone's counter document in the Firebase Console.
 
-**What is not separated.** Everyone who can receive the phone's OTP signs in as the same Firebase account, and can see and continue any registration made with that phone. The app cannot tell them apart beyond what they choose on screen. This is the same trust as before: the phone is the proof. The list shows only name, city, date and status.
+**What is not separated.** Everyone who can receive the phone's OTP signs in as the same Firebase account. The page only ever uses the registration it has just created, but someone with the phone and technical skill could read or use another registration made with that phone, if they knew its random ID. The app cannot tell them apart: the phone is the proof, as before. They still cannot read any saved report.
 
-**Nothing is stored about the conversation or report**, now or before, so "continue" resumes a registration and its approval. The conversation starts again.
-
-**Existing data.** Nothing is moved or deleted. Requests stored at `sessionRequests/{uid}` keep working: they appear in the list as an earlier registration, the server accepts them when the page names them, and admins decide them as before.
+**Existing data.** Nothing is moved or deleted. Requests stored at `sessionRequests/{uid}` are kept, appear in the admin dashboard and can be decided as before. The page no longer uses them: verifying that phone again makes a new registration.
 
 **Deploy order** (rehearse on a test project first):
 
 1. Run `npm test` and `npm run test:rules`.
 2. Publish `firestore.rules`. It accepts both the old page's one request per UID and the new page's registrations, so the live page keeps working.
 3. Deploy the app straight after.
-4. With Firebase test phone numbers on a preview or test project, check: two students on one number get separate requests; approving one does not let the other in; a returning student can continue their own; Allow All on and off.
+4. With Firebase test phone numbers on a preview or test project, check: verifying the same number twice gives two separate pending requests; approving one does not let the other in; Allow All on admits each new registration on its own, and off makes each wait.
 5. A day later, remove the `TRANSITION ONLY` line from the `sessionRequests` create rule, run `npm run test:rules`, and publish again. Until then, an old page left open can still create a request at `sessionRequests/{uid}` (once per phone, as before).
 
 **Decision for you: rejected students.** A rejection now applies to one registration. Someone with the same phone can register again as a new student, and while "Allow all students" is on, that new registration is admitted automatically. Before, a rejection blocked the whole phone until an admin deleted it. If a rejection should also stop automatic admission for that phone, that is a small further change (a flag on the phone's counter that the rules check).
+
+## 9. Student reports, saved by the server
+
+**What is saved.** When a student's report is shown, the page sends the report, exactly as built and shown, to `POST /api/report`. The server stores it at `studentReports/{registrationId}`, one document per registration:
+
+| Field | From |
+|---|---|
+| `report` | The whole report as JSON: overview, stream recommendation and confidence, the three charts' data, aptitude results, the five career cards and every other section of the two pages |
+| `registrationId`, `uid` | The checked registration and the signed-in phone account |
+| `name`, `age`, `city`, `email`, `phone`, `registrationCreatedAt` | The registration, **read by the server from Firestore**. Nothing the browser says about the student is stored |
+| `stream`, `streamId`, `confidence`, `careers` | Copied from the report, for the admin list |
+| `createdAt`, `updatedAt`, `saveCount`, `reportVersion` | Set by the server |
+
+**Checks, on every save:**
+- Firebase ID token verified (signature, project, expiry), phone sign-in only.
+- The registration named in `X-Registration-Id` must belong to that phone account and be approved, or admitted by "Allow all students" and not rejected. The server reads it with the student's own token, so the rules apply, then reads it again as the service account to copy its details.
+- The body may hold only `report`, in the shape the engine builds, up to 200 KB, with limits on text length, nesting and list sizes.
+- Limit: 20 saves per phone account in 10 minutes, per server instance.
+
+**Duplicates.** One document per registration. A repeat (a double tap, a retry, or the student changing their careers and seeing a new report) updates that document: the latest report is kept, `createdAt` stays, `saveCount` goes up. Refreshing the page ends the session; signing in again makes a new registration, which gets its own report.
+
+**Who can read.** Only admins, on the dashboard under **Generated Reports**, which has two folders. **2027 Admissions** lists every report saved here; **2026 Admissions** lists the older `completedSessions` records. The folder comes from where a record is stored, never from today's date. Older records without a completion date are marked "Needs review" instead of being filed silently. Nothing is copied or written to sort them. Each folder lists date, name, age, city or school, phone, recommended stream and report status, with search, filters and sorting. Clicking a row opens the report for that registration ID, drawn with the same code and styles the student saw, with the same PDF download. Every registration, with or without a report, is listed under **Session Request History**. Students cannot read any report, not even their own. No browser can write or delete one.
+
+**Not covered.**
+- Reports from before this change were never stored and cannot be recovered. Those registrations show "Not completed".
+- The report is built in the student's browser. The server checks its shape, not that its contents came from real answers, so a student with technical skill could save a made-up report for their own registration.
+- Records in `completedSessions` from the previous app version are untouched, in "2026 Admissions".
+- A later admissions cycle (2028) needs a rule for telling it apart from 2027. The simplest is for `/api/report` to store an `admissionYear` field. The dashboard already reads that field if present, and flags any year other than 2027 for review.
+
+### Before switching saving on
+
+The page has saving **switched off** (`REPORT_SAVING.enabled = false` in `public/script.js`), because the approved report page tells students:
+
+- "Made on this device from your answers. It is not saved anywhere, so download the PDF if you want to keep it." (the report section's description, `public/index.html`)
+- "Your PDF is ready. It was made on this device and has not been sent anywhere." (after the PDF download, `public/script.js`)
+
+Once reports are saved, the first is false and the second is misleading. Both are in the approved student session, so they are left unchanged until the wording is agreed. Then, in one change: update both sentences, set `enabled: true`, and run the tests. Consider too whether students and parents should agree to their report being stored.
+
+### Deployment steps (do not skip the rehearsal)
+
+**Before the day**
+
+1. Review the branch. Run `npm test` and `npm run test:rules`.
+2. In Google Cloud Console → IAM, create a service account for this project only, for example `curiousai-reports`, with the role **Cloud Datastore User** and nothing else.
+3. Create a JSON key for it. Do not save it in the repository or share it.
+4. In Vercel → Project → Settings → Environment Variables, add `FIREBASE_SERVICE_ACCOUNT` with the whole JSON key as the value, for **Production** and **Preview**, marked sensitive. Then delete the downloaded key file.
+5. Rehearse steps 6 to 8 on a separate test Firebase project, with its own service account.
+
+**On the day, back to back**
+
+6. Publish `firestore.rules` (Firestore → Rules). It adds `studentReports` (admins read; nobody writes from a browser) and removes the phone's permission to list its registrations, which the new page no longer uses.
+7. Deploy the app.
+8. On a preview deployment, with Firebase test phone numbers:
+   - Verify the same number twice: two new pending registrations, and no picker screen.
+   - Approve one: only that one gets in. Turn Allow All on: a third verification is admitted at once; turn it off: the next one waits.
+   - With saving switched on (after the wording change), finish a report for two registrations on the same number. Both appear in Generated Reports → 2027 Admissions, each opening its own report. Finish one again: still one row.
+   - Check that `/api/report` without a sign-in returns 401.
+
+**If something goes wrong:** remove `FIREBASE_SERVICE_ACCOUNT` from Vercel and redeploy. Saves then fail with "not configured", the student sees no difference, and nothing else changes. Keep the new rules.
+
+**To rotate the key:** create a new key for the service account, replace the Vercel variable, redeploy, then delete the old key in Google Cloud.

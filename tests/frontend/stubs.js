@@ -1,6 +1,6 @@
 // Test only. Replaces Firebase and Chart.js, so nothing leaves the computer.
 globalThis.ops = [];
-globalThis.docs = { completedSessions: [], sessionRequests: [], admins: [], settings: [], registrationCounts: [] };
+globalThis.docs = { completedSessions: [], sessionRequests: [], admins: [], settings: [], registrationCounts: [], studentReports: [] };
 globalThis.listError = null; // set to make every query .get() fail
 globalThis.readError = null; // set to make every document read fail
 globalThis.writeError = null; // set to make the next document write fail (one-shot when `once`)

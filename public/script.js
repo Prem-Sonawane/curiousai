@@ -582,10 +582,9 @@ async function verifyOTP() {
    FIREBASE — PART 3: STUDENT REGISTRATIONS
    One registration (a sessionRequests document) per student. Several students may share one
    verified phone number, and Firebase gives that phone one account (uid), so the uid never
-   decides who the student is. A new registration always uses the details typed on this page.
-   An earlier registration is used only when someone picks it on the "Who is using CuriousAI
-   now?" screen. firestore.rules enforces ownership, the verified phone number and admin-only
-   decisions, not this file.
+   decides who the student is. Every OTP verification creates a new registration, with the
+   details typed on this page; earlier registrations are never shown or reused. firestore.rules
+   enforces ownership, the verified phone number and admin-only decisions, not this file.
 ═══════════════════════════════════════════════════════════ */
 const MAX_REGISTRATIONS_PER_PHONE = 50; // the same limit is in firestore.rules
 
@@ -601,20 +600,12 @@ function newRegistrationId() {
   return id;
 }
 
-// After OTP. With no earlier registration on this phone, registers the new student at once.
-// Otherwise asks who is using the app; it never picks an earlier registration by itself.
+// After OTP: always a new registration, with the details typed on this page. Several students
+// may share one phone, and so one Firebase account; an earlier registration is never shown,
+// chosen or reused.
 async function afterPhoneVerified(uid) {
   S.registrationId = null;
-  let earlier = [];
-  try {
-    const snap = await fbDb.collection("sessionRequests").where("uid", "==", uid).limit(MAX_REGISTRATIONS_PER_PHONE).get();
-    earlier = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
-  } catch (err) {
-    // Earlier registrations cannot be listed: register the new student, never guess.
-    console.error("Registrations read error:", err?.code ?? "unknown");
-  }
-  if (earlier.length === 0) return createSessionRequest(uid);
-  showRegistrationChoice(uid, earlier);
+  return createSessionRequest(uid);
 }
 
 // Always a new registration, with the details typed on this page. Resolves to true once saved.
@@ -678,63 +669,6 @@ async function createSessionRequest(uid) {
   return true;
 }
 
-// The student picked an earlier registration made on this phone: use its stored details.
-function continueRegistration(saved) {
-  S.name  = plain(saved.name)  || S.name;
-  S.age   = plain(saved.age)   || S.age;
-  S.phone = plain(saved.phone) || S.phone;
-  S.email = plain(saved.email) || S.email;
-  S.city  = plain(saved.city)  || S.city;
-  S.registrationId = saved.id;
-  showWaitingScreen(saved.id);
-}
-
-function registrationStatus(r) {
-  if (r.status === "approved") return "Approved";
-  if (r.status === "rejected") return "Not approved";
-  if (r.status === "pending" && r.autoAdmitted === true) return "Admitted";
-  return "Waiting for approval";
-}
-
-function showRegistrationChoice(uid, earlier) {
-  const screen = document.getElementById("registrationScreen");
-  const errEl = document.getElementById("regErr");
-  document.getElementById("otpScreen").classList.add("hidden");
-  errEl.textContent = "";
-
-  document.getElementById("regNewDetails").replaceChildren(...[
-    ["NAME", S.name], ["AGE", S.age], ["CITY", S.city],
-  ].map(([label, value]) => el("div", "wait-detail-item",
-    el("span", "wait-detail-label", label),
-    el("span", "wait-detail-val", value))));
-
-  const newBtn = document.getElementById("btnNewRegistration");
-  newBtn.disabled = false;
-  newBtn.onclick = async () => {
-    newBtn.disabled = true;
-    if (!(await createSessionRequest(uid))) newBtn.disabled = false;
-  };
-
-  const newestFirst = [...earlier].sort((a, b) => dateOf(b.createdAt) - dateOf(a.createdAt));
-  document.getElementById("regExisting").replaceChildren(...newestFirst.map((r) => {
-    const when = dateOf(r.createdAt);
-    const go = el("button", "ob-admin-btn", "Continue");
-    go.addEventListener("click", () => continueRegistration(r));
-    return el("div", "reg-item",
-      el("div", "",
-        el("div", "reg-item-name", plain(r.name) || "—"),
-        el("div", "reg-item-meta", `${plain(r.city) || "—"} · registered ${when.toLocaleDateString()} · ${registrationStatus(r)}`)),
-      go);
-  }));
-
-  document.getElementById("btnRegBack").onclick = async () => {
-    screen.classList.add("hidden");
-    S.registrationId = null;
-    try { await fbAuth.signOut(); } catch (e) { /* signed out anyway when the page closes */ }
-  };
-  screen.classList.remove("hidden");
-}
-
 // Watches one registration, by its ID, and lets the student in only on its own decision.
 function showWaitingScreen(registrationId) {
   const screen = document.getElementById("waitingScreen");
@@ -742,7 +676,6 @@ function showWaitingScreen(registrationId) {
 
   document.getElementById("onboarding").style.display = "none";
   document.getElementById("otpScreen").classList.add("hidden");
-  document.getElementById("registrationScreen").classList.add("hidden");
 
   const detailsEl = document.getElementById("waitDetails");
   detailsEl.replaceChildren(...[
@@ -1965,6 +1898,35 @@ async function showReport() {
   }
   actions.classList.remove("hidden");
   markDone("report");
+  saveReport(careerReport);
+}
+
+/* ═══ SAVING THE REPORT FOR ADMINS ═════════════════════════
+   Sends the finished report to /api/report, which checks the sign-in and the registration and
+   stores it for admins as studentReports/{registrationId}. Nothing on the page changes. Saves
+   run one after another, so the last report shown is the one kept, and a repeat updates the
+   same record. A failed save is retried twice, then dropped quietly.
+   The report page tells the student it is saved (FIRESTORE_MIGRATION.md §9). The local test
+   student is never saved. */
+const REPORT_SAVING = { enabled: true };
+let reportSaves = Promise.resolve();
+function saveReport(report) {
+  if (!REPORT_SAVING.enabled || S.isTestStudent || !S.registrationId || !report) return reportSaves;
+  const body = JSON.stringify({ report });
+  reportSaves = reportSaves.then(() => postReport(body)).catch(() => false);
+  return reportSaves;
+}
+
+async function postReport(body) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch("/api/report", { method: "POST", headers: await authHeaders(), body });
+      if (response.ok) return true;
+      if (response.status >= 400 && response.status < 500 && response.status !== 429) return false; // retrying will not help
+    } catch { /* offline for a moment: try again */ }
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+  }
+  return false;
 }
 
 function reportProblem(incomplete) {
@@ -2164,7 +2126,7 @@ function downloadReport() {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
-    status.textContent = "Your PDF is ready. It was made on this device and has not been sent anywhere.";
+    status.textContent = "Your PDF has been downloaded successfully. A copy of your report is also securely stored in CuriousAI and accessible to authorised administrators.";
   } catch (err) {
     console.error("PDF failed:", err);
     status.textContent = "The PDF could not be made. Your report is still on this page, so please try again.";
@@ -2547,6 +2509,10 @@ let _approvedDocs = [];
 let _rejectedDocs = [];
 let fbCompletedUnsubscribe = null;
 let _adminSessions = [];
+let _pendingDocs = [];
+let fbReportsUnsubscribe = null;
+let _studentReports = new Map(); // registration ID -> saved report document
+let _viewerReport = null;        // the report open in the viewer
 let _adminUid = null; // set only after the allowlist check passes
 
 /* Admins are the documents in admins/{uid}. This check only decides what the page
@@ -2562,7 +2528,8 @@ async function isAllowlistedAdmin(user) {
 }
 
 // The only way to show the dashboard. Returns false, and shows nothing, if not allowed.
-async function openAdminDashboard() {
+// It opens on the pending requests, unless a view to return to is given.
+async function openAdminDashboard(view = { name: "home" }) {
   const user = fbAuth.currentUser;
   const allowed = await isAllowlistedAdmin(user);
   if (!allowed || fbAuth.currentUser?.uid !== user.uid) {
@@ -2573,6 +2540,7 @@ async function openAdminDashboard() {
   document.getElementById("onboarding").style.display = "none";
   document.getElementById("adminDashboard").classList.remove("hidden");
   renderAdminDashboard();
+  showAdminView(view.name, view);
   return true;
 }
 
@@ -2583,21 +2551,28 @@ function closeAdminDashboard() {
   if (fbRejectedUnsubscribe)  { fbRejectedUnsubscribe();  fbRejectedUnsubscribe  = null; }
   if (fbCompletedUnsubscribe) { fbCompletedUnsubscribe(); fbCompletedUnsubscribe = null; }
   if (fbAccessUnsubscribe)    { fbAccessUnsubscribe();    fbAccessUnsubscribe    = null; }
+  if (fbReportsUnsubscribe)   { fbReportsUnsubscribe();   fbReportsUnsubscribe   = null; }
   _adminUid = null;
   _accessSetting = null;
   showAccessSetting();
   _adminSessions = [];
   _approvedDocs = [];
   _rejectedDocs = [];
+  _pendingDocs = [];
+  _studentReports = new Map();
+  _historyTab = "all";
+  // Every admin table is emptied, not only the visible one, so no student data stays on the page.
+  for (const id of ["admHistoryBody", "admFolderBody", "admHomeFolders", "admReportFolders"]) document.getElementById(id).replaceChildren();
   renderPendingCards([]);
+  showAdminView("home", { folder: null }); // also empties the report view
   updateHistoryCounts();
-  renderHistoryCards();
-  document.getElementById("admGrid").replaceChildren();
 
   // A student report opened from the dashboard must close too.
   const backBtn = document.getElementById("btnBackAdmin");
   if (!backBtn.classList.contains("hidden")) {
     backBtn.classList.add("hidden");
+    backBtn.textContent = "← Admin Dashboard";
+    ["btnLegacyRefresh", "btnLegacyLogout"].forEach(id => document.getElementById(id).classList.add("hidden"));
     document.getElementById("btnRestart").classList.remove("hidden");
     document.getElementById("dashboard").classList.add("hidden");
   }
@@ -2682,34 +2657,20 @@ document.addEventListener("DOMContentLoaded", () => {
     try { await fbAuth.signOut(); } catch(e) { console.warn("Sign out error:", e); }
   });
 
-  document.querySelectorAll(".adm-pill").forEach(pill => {
-    pill.addEventListener("click", () => {
-      document.querySelectorAll(".adm-pill").forEach(p => p.classList.remove("active"));
-      pill.classList.add("active");
-      renderAdminGrid(getCurrentFilter(), getCurrentSearch());
-    });
-  });
-
-  document.getElementById("admSearch").addEventListener("input", () => {
-    renderAdminGrid(getCurrentFilter(), getCurrentSearch());
-  });
-
-  initSortDropdown();
-
-  const tabApproved = document.getElementById("admTabApproved");
-  const tabRejected = document.getElementById("admTabRejected");
-  if (tabApproved && tabRejected) {
-    tabApproved.addEventListener("click", () => {
-      tabApproved.classList.add("active");
-      tabRejected.classList.remove("active");
-      renderHistoryCards();
-    });
-    tabRejected.addEventListener("click", () => {
-      tabRejected.classList.add("active");
-      tabApproved.classList.remove("active");
-      renderHistoryCards();
-    });
-  }
+  // Navigation: the two section buttons, folder tiles, and Back on every nested view.
+  document.querySelectorAll("[data-admin-go]").forEach(b => b.addEventListener("click", () => showAdminView(b.dataset.adminGo)));
+  document.querySelectorAll("[data-admin-back]").forEach(b => b.addEventListener("click", adminBack));
+  document.querySelectorAll("[data-history-tab]").forEach(tab => tab.addEventListener("click", () => {
+    _historyTab = tab.dataset.historyTab;
+    renderHistoryTable();
+  }));
+  document.getElementById("admHistorySearch").addEventListener("input", renderHistoryTable);
+  document.getElementById("admHistorySort").addEventListener("change", renderHistoryTable);
+  document.getElementById("admFolderSearch").addEventListener("input", renderFolderTable);
+  for (const id of ["admFolderStream", "admFolderStatus", "admFolderSort"]) document.getElementById(id).addEventListener("change", renderFolderTable);
+  document.getElementById("admViewerPdf").addEventListener("click", downloadViewerReport);
+  document.addEventListener("click", closeRowMenus);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeRowMenus(); });
 
   const btnRefresh = document.getElementById("btnAdminRefresh");
   if (btnRefresh) {
@@ -2721,7 +2682,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (fbApprovedUnsubscribe)  { fbApprovedUnsubscribe();  fbApprovedUnsubscribe  = null; }
       if (fbRejectedUnsubscribe)  { fbRejectedUnsubscribe();  fbRejectedUnsubscribe  = null; }
       if (fbCompletedUnsubscribe) { fbCompletedUnsubscribe(); fbCompletedUnsubscribe = null; }
+      if (fbReportsUnsubscribe)   { fbReportsUnsubscribe();   fbReportsUnsubscribe   = null; }
       renderAdminDashboard();
+      // Same view, folder, tab, search and filters; an open report is read again.
+      if (_adminView.name === "report" && _adminView.registrationId) openRegistrationReport(_adminView.registrationId);
+      else renderAdminView();
 
       const toast = document.getElementById("adminToast");
       if (toast) {
@@ -2732,247 +2697,340 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 
-function getCurrentFilter() {
-  const active = document.querySelector(".adm-pill.active");
-  return active ? active.dataset.filter : "all";
-}
-function getCurrentSearch() {
-  const el = document.getElementById("admSearch");
-  return el ? el.value.toLowerCase().trim() : "";
-}
-
-/* ═══ SORT STATE ═══════════════════════════════════════════ */
-let _currentSort = "none"; // "none" | "stream" | "date"
-
-function getCurrentSort() { return _currentSort; }
-
-function initSortDropdown() {
-  const btn      = document.getElementById("admSortBtn");
-  const dropdown = document.getElementById("admSortDropdown");
-  const label    = document.getElementById("admSortLabel");
-  if (!btn || !dropdown) return;
-
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    dropdown.classList.toggle("hidden");
-    btn.classList.toggle("active");
-  });
-
-  document.addEventListener("click", () => {
-    dropdown.classList.add("hidden");
-    btn.classList.remove("active");
-  });
-
-  dropdown.querySelectorAll(".adm-sort-option").forEach(opt => {
-    opt.addEventListener("click", (e) => {
-      e.stopPropagation();
-      _currentSort = opt.dataset.sort;
-      const icons = { none: "⊞ ", stream: "🎓 ", date: "📅 " };
-      const names = { none: "Sort By", stream: "By Stream", date: "By Date" };
-      label.textContent = icons[_currentSort] + names[_currentSort];
-      dropdown.querySelectorAll(".adm-sort-option").forEach(o => o.classList.remove("active"));
-      opt.classList.add("active");
-      dropdown.classList.add("hidden");
-      btn.classList.remove("active");
-      renderAdminGrid(getCurrentFilter(), getCurrentSearch());
-    });
-  });
-}
-
-/* ═══ FOLDER HELPERS ═══════════════════════════════════════ */
 function streamOf(session) {
   return plain(session.reportData?.streamRecommendation);
 }
 
-function getStreamFolder(session) {
-  const s = streamOf(session).toLowerCase();
-  if (s.includes("science")) return "Science";
-  if (s.includes("commerce")) return "Commerce";
-  if (s.includes("arts")) return "Arts";
-  return "Pending";
-}
+/* ═══ ADMIN VIEWS AND NAVIGATION ═══════════════════════════
+   One view is shown at a time, under the header. Back goes to the view's parent, as listed
+   here. The browser's history is never used, so Back cannot leave the admin panel. Refresh
+   reloads the data and keeps the view, folder, tab, search and filters.
+═══════════════════════════════════════════════════════════ */
+const ADMIN_PARENT = { home: null, history: "home", reports: "home", folder: "reports", report: "folder" };
+const ADMIN_SECTIONS = { home: "admViewHome", history: "admViewHistory", reports: "admViewReports", folder: "admViewFolder", report: "admReportViewer" };
+let _adminView = { name: "home", folder: null, registrationId: null };
+let _historyTab = "all";
 
-function getDateFolder(session) {
-  const d   = new Date(session.date);
-  const now = new Date();
-  const diffDays = Math.floor((now - d) / (1000 * 60 * 60 * 24));
-  if (diffDays === 0) return "Today";
-  if (diffDays === 1) return "Yesterday";
-  if (diffDays <= 7) return "This Week";
-  if (diffDays <= 30) return "This Month";
-  return d.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
-}
-
-function renderFolders(sessions, folderFn, folderOrder) {
-  const grid    = document.getElementById("admGrid");
-  const emptyEl = document.getElementById("admEmpty");
-  grid.replaceChildren();
-
-  if (sessions.length === 0) {
-    emptyEl.classList.remove("hidden");
-    return;
+function showAdminView(name, { folder = _adminView.folder, registrationId = null } = {}) {
+  if (!ADMIN_SECTIONS[name]) name = "home";
+  _adminView = { name, folder, registrationId };
+  for (const [view, id] of Object.entries(ADMIN_SECTIONS)) document.getElementById(id).classList.toggle("hidden", view !== name);
+  const section = name === "home" ? null : name === "history" ? "history" : "reports";
+  for (const btn of document.querySelectorAll(".adm-nav-btn")) {
+    const on = btn.dataset.adminGo === section;
+    btn.classList.toggle("active", on);
+    if (on) btn.setAttribute("aria-current", "page"); else btn.removeAttribute("aria-current");
   }
-  emptyEl.classList.add("hidden");
-
-  // Group sessions into folders
-  const groups = {};
-  sessions.forEach(s => {
-    const key = folderFn(s);
-    if (!groups[key]) groups[key] = [];
-    groups[key].push(s);
-  });
-
-  // Determine folder order
-  let keys = folderOrder ? folderOrder.filter(k => groups[k]) : Object.keys(groups);
-  // Add any keys not in explicit order at end
-  Object.keys(groups).forEach(k => { if (!keys.includes(k)) keys.push(k); });
-
-  keys.forEach((folderName, fi) => {
-    const items = groups[folderName];
-    if (!items || items.length === 0) return;
-
-    const folderEl = document.createElement("div");
-    folderEl.className = "adm-folder";
-    folderEl.style.animationDelay = `${fi * 0.06}s`;
-
-    const folderIcons = { "Science": "🔬", "Commerce": "📊", "Arts": "🎨", "Pending": "⏳",
-      "Today": "📅", "Yesterday": "🗓", "This Week": "📆", "This Month": "🗂" };
-    const icon = folderIcons[folderName] || "📁";
-
-    const chevron = chevronIcon();
-    const header = el("div", "adm-folder-header",
-      el("div", "adm-folder-left",
-        el("div", "adm-folder-icon-wrap", el("span", "adm-folder-icon", icon)),
-        el("div", "",
-          el("div", "adm-folder-name", folderName),
-          el("div", "adm-folder-count", `${items.length} student${items.length !== 1 ? "s" : ""}`))),
-      chevron);
-    header.dataset.folder = folderName;
-    const body = el("div", "adm-folder-body");
-    folderEl.append(header, body);
-
-    // Render cards inside folder
-    const innerGrid = document.createElement("div");
-    innerGrid.className = "adm-folder-grid";
-    items.forEach((s, idx) => {
-      const card = buildAdminCard(s, idx);
-      innerGrid.appendChild(card);
-    });
-    body.appendChild(innerGrid);
-
-    // Toggle open/close
-    header.addEventListener("click", () => {
-      const isOpen = body.classList.contains("open");
-      body.classList.toggle("open");
-      chevron.classList.toggle("open");
-    });
-
-    // Start open
-    body.classList.add("open");
-
-    folderEl.style.gridColumn = "1 / -1";
-    grid.appendChild(folderEl);
-  });
+  closeRowMenus();
+  if (name !== "report") clearReportViewer();
+  renderAdminView();
+  window.scrollTo?.(0, 0);
 }
 
-function chevronIcon() {
-  const make = (tag, attributes) => {
-    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-    return node;
-  };
-  const svg = make("svg", { class: "adm-folder-chevron open", viewBox: "0 0 20 20", fill: "none", width: "16", height: "16" });
-  svg.append(make("path", { d: "M5 7l5 5 5-5", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" }));
-  return svg;
+function adminBack() {
+  const parent = ADMIN_PARENT[_adminView.name];
+  if (parent) showAdminView(parent);
 }
 
-/* ═══ EXTRACT CARD BUILD TO REUSE ══════════════════════════ */
-function buildAdminCard(s, idx) {
-  const name      = plain(s.name) || "—";
-  const email     = plain(s.email);
-  const stream    = streamOf(s);
-  const hasReport = !!stream;
-  const dateStr   = new Date(s.date).toLocaleDateString("en-IN", {day:"numeric", month:"short", year:"numeric"});
+// Draws the visible view from the data the listeners already hold. The pending cards are
+// drawn only when the pending requests change (listenPendingRequests), as before.
+function renderAdminView() {
+  const name = _adminView.name;
+  if (name === "home") renderFolderTiles("admHomeFolders");
+  if (name === "history") renderHistoryTable();
+  if (name === "reports") renderFolderTiles("admReportFolders");
+  if (name === "folder") renderFolderTable();
+}
 
-  const scores = s.scores ? [
-    ["Numerical", s.scores.numerical],
-    ["Logical",   s.scores.logical],
-    ["Verbal",    s.scores.verbal],
-    ["Abstract",  s.scores.abstract],
-    ["Data Int.", s.scores.dataInt],
-  ].map(([label, val]) => [label, percent(val)]) : [];
-  const total = Math.round(scores.reduce((sum, [, val]) => sum + val, 0) / 5);
+/* ── Shared table helpers ── */
+const pad = (n) => String(n).padStart(2, "0");
+// A stored Firestore time, or null. Never "now": a missing date stays missing.
+function timeOf(timestamp) {
+  if (typeof timestamp?.toDate !== "function") return null;
+  const d = timestamp.toDate();
+  return d instanceof Date && !Number.isNaN(d.getTime()) ? d : null;
+}
+function fullDate(d) {
+  return d ? `${d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}, ${pad(d.getHours())}:${pad(d.getMinutes())}` : "—";
+}
+const phoneText = (p) => { const v = plain(p); return /^\d{10}$/.test(v) ? `+91${v}` : v; };
+// A table cell. The label is shown beside the value on narrow screens.
+function cell(label, ...content) {
+  const td = el("td", "", ...content);
+  td.dataset.label = label;
+  return td;
+}
+function sortRows(rows, how) {
+  const byName = (a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" });
+  // Records with no stored date go last, whichever way dates are sorted.
+  const byDate = (a, b) => (!a.date || !b.date ? Number(!a.date) - Number(!b.date) : a.date - b.date);
+  const newest = (a, b) => (!a.date || !b.date ? Number(!a.date) - Number(!b.date) : b.date - a.date);
+  const order = { "date-asc": byDate, "date-desc": newest, "name-asc": byName, "name-desc": (a, b) => byName(b, a) }[how] ?? newest;
+  return [...rows].sort(order);
+}
+function showEmpty(id, rows, total, none, filtered) {
+  const empty = document.getElementById(id);
+  empty.textContent = total ? filtered : none;
+  empty.style.display = rows.length ? "none" : "block";
+}
 
-  const aptBars = scores.map(([label, val]) => {
-    const fill = el("div", "adm-card-apt-fill");
-    fill.style.width = `${val}%`;
-    fill.style.background = val >= 70 ? "var(--gold)" : val >= 50 ? "#f59e0b" : "var(--red,#ef4444)";
-    return el("div", "adm-card-apt-row",
-      el("span", "adm-card-apt-name", label),
-      el("div", "adm-card-apt-track", fill),
-      el("span", "adm-card-apt-pct", `${val}%`));
+// A small "⋯" menu for actions that should not sit on every row, such as Delete.
+function rowMenu(name, items) {
+  const button = el("button", "adm-menu-btn", "⋯");
+  button.type = "button";
+  button.setAttribute("aria-label", `More actions for ${name || "this student"}`);
+  button.setAttribute("aria-haspopup", "menu");
+  button.setAttribute("aria-expanded", "false");
+  const menu = el("div", "adm-menu hidden");
+  menu.setAttribute("role", "menu");
+  for (const item of items) {
+    const b = el("button", `adm-menu-item ${item.className ?? ""}`, item.text);
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.addEventListener("click", (e) => { e.stopPropagation(); closeRowMenus(); item.run(); });
+    menu.append(b);
+  }
+  button.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const opening = menu.classList.contains("hidden");
+    closeRowMenus();
+    if (opening) { menu.classList.remove("hidden"); button.setAttribute("aria-expanded", "true"); menu.firstChild?.focus(); }
   });
-  if (!scores.length) aptBars.push(styledEl("div", "adm-card-apt-name", "color:var(--txt3)", "No aptitude data"));
+  const wrap = el("div", "adm-menu-wrap", button, menu);
+  wrap.addEventListener("click", (e) => e.stopPropagation());
+  return wrap;
+}
+function closeRowMenus() {
+  document.querySelectorAll(".adm-menu").forEach((m) => m.classList.add("hidden"));
+  document.querySelectorAll(".adm-menu-btn").forEach((b) => b.setAttribute("aria-expanded", "false"));
+}
 
-  const infoItem = (label, value) => el("div", "adm-card-info-item", el("span", "adm-card-info-label", label), value);
-  const emailEl = el("span", "adm-card-info-val", email || "—");
-  emailEl.title = email;
-  const delBtn = el("button", "adm-card-delete", "✕ Delete");
-  delBtn.dataset.docid = s._docId || "";
+/* ── Registrations: approve, reject, delete (unchanged Firestore calls) ── */
+async function decideRequest(button, id, status) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = status === "approved" ? "Approving…" : "Rejecting…";
+  try {
+    await fbDb.collection("sessionRequests").doc(id).update({ status });
+  } catch (err) {
+    console.error(status === "approved" ? "Approve error:" : "Reject error:", err);
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+async function deleteRequest(req) {
+  if (!confirm(`Delete this record for ${plain(req.name) || "this student"}? This cannot be undone.`)) return;
+  try {
+    await fbDb.collection("sessionRequests").doc(req.id).delete();
+  } catch (err) {
+    console.error("Delete error:", err);
+    alert("The record could not be deleted. Please try again.");
+  }
+}
+function decisionButtons(req) {
+  const approve = el("button", "adm-req-approve", "✓ Approve");
+  const reject = el("button", "adm-req-reject", "✕ Reject");
+  approve.dataset.uid = reject.dataset.uid = req.id;
+  approve.addEventListener("click", (e) => { e.stopPropagation(); decideRequest(e.currentTarget, req.id, "approved"); });
+  reject.addEventListener("click", (e) => { e.stopPropagation(); decideRequest(e.currentTarget, req.id, "rejected"); });
+  return [approve, reject];
+}
 
-  const card = el("div", "adm-card",
-    el("div", "adm-card-header",
-      el("div", "adm-card-avatar", initialsOf(s.name)),
-      el("div", "adm-card-name-wrap",
-        el("div", "adm-card-name", name),
-        el("div", "adm-card-city", plain(s.city) || "—")),
-      el("div", hasReport ? "adm-card-stream-badge" : "adm-card-stream-badge pending", stream || "PENDING")),
-    el("div", "adm-card-body",
-      el("div", "adm-card-info-row",
-        infoItem("Age", el("span", "adm-card-info-val", plain(s.age) || "—")),
-        infoItem("Phone", el("span", "adm-card-info-val", plain(s.phone) || "—")),
-        infoItem("Email", emailEl),
-        infoItem("Overall Aptitude", styledEl("span", "adm-card-info-val",
-          "color:var(--gold);font-family:var(--mono);font-weight:700", `${total}%`))),
-      el("div", "adm-card-apt",
-        el("div", "adm-card-apt-label", el("span", "", "APTITUDE BREAKDOWN")),
-        el("div", "adm-card-apt-bars", ...aptBars))),
-    el("div", "adm-card-footer",
-      el("span", "adm-card-date", dateStr),
-      styledEl("div", "", "display:flex;align-items:center;gap:.6rem;",
-        hasReport
-          ? el("span", "adm-card-cta", "View Full Report →")
-          : styledEl("span", "adm-card-date", "color:var(--txt3)", "Report not generated"),
-        delBtn)));
-  card.style.animationDelay = `${idx * 0.04}s`;
+// How a registration is shown. Display only: the stored status is never changed here.
+// Students let in by "Allow all students" stay "pending" with autoAdmitted in Firestore;
+// they are listed as approved, and an admin can still approve or reject them.
+function historyState(r) {
+  if (r.status === "approved") return { key: "approved", label: "Approved" };
+  if (r.status === "rejected") return { key: "rejected", label: "Rejected" };
+  if (r.status === "pending" && r.autoAdmitted === true) return { key: "approved", label: "Approved (Allow All)" };
+  return { key: "pending", label: "Pending" };
+}
+// Every registration the listeners hold, once each.
+function allRegistrations() {
+  return [...new Map([..._pendingDocs, ..._approvedDocs, ..._rejectedDocs].map((r) => [r.id, r])).values()];
+}
+// Waiting for a decision. Students admitted by "Allow all students" are in the history instead.
+function pendingRequests() {
+  return _pendingDocs.filter((r) => historyState(r).key === "pending");
+}
 
-  if (delBtn) {
-    delBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const docId = e.currentTarget.dataset.docid;
-      if (!docId) { alert("Cannot delete: document ID missing."); return; }
-      if (!confirm(`Permanently delete ${plain(s.name) || "this student"}'s session? This cannot be undone.`)) return;
-      e.currentTarget.disabled = true;
-      e.currentTarget.textContent = "Deleting…";
-      try {
-        await fbDb.collection("completedSessions").doc(docId).delete();
-        _adminSessions = _adminSessions.filter(x => x._docId !== docId);
-        document.getElementById("admTotalCount").textContent    = _adminSessions.length;
-        document.getElementById("admCompleteCount").textContent = _adminSessions.filter(streamOf).length;
-        document.getElementById("admSciCount").textContent      = _adminSessions.filter(x => streamOf(x).toLowerCase().includes("science")).length;
-        renderAdminGrid(getCurrentFilter(), getCurrentSearch());
-      } catch(err) {
-        console.error("Delete session error:", err);
-        e.currentTarget.disabled = false;
-        e.currentTarget.textContent = "✕ Delete";
-      }
+function renderHistoryTable() {
+  const tbody = document.getElementById("admHistoryBody");
+  if (!tbody) return;
+  const all = allRegistrations().map((r) => ({ r, state: historyState(r), name: plain(r.name), date: timeOf(r.createdAt) }));
+  const counts = { all: all.length, pending: 0, approved: 0, rejected: 0 };
+  for (const row of all) counts[row.state.key]++;
+  for (const [key, id] of [["all", "histCountAll"], ["pending", "histCountPending"], ["approved", "histCountApproved"], ["rejected", "histCountRejected"]]) document.getElementById(id).textContent = counts[key];
+  for (const tab of document.querySelectorAll("[data-history-tab]")) {
+    const on = tab.dataset.historyTab === _historyTab;
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-selected", String(on));
+  }
+  const search = document.getElementById("admHistorySearch").value.toLowerCase().trim();
+  const shown = sortRows(all.filter(({ r, state }) => (_historyTab === "all" || state.key === _historyTab)
+    && (!search || [r.name, r.phone, phoneText(r.phone), r.email, r.city].map(plain).join(" ").toLowerCase().includes(search))),
+    document.getElementById("admHistorySort").value);
+  tbody.replaceChildren(...shown.map(({ r, state, name, date }) => {
+    const actions = el("div", "adm-row-actions");
+    if (r.status === "pending") actions.append(...decisionButtons(r)); // as on the pending cards
+    if (r.status === "approved" || r.status === "rejected") actions.append(rowMenu(name, [{ text: "Delete record", className: "adm-menu-item--danger", run: () => deleteRequest(r) }]));
+    const tr = el("tr", "",
+      cell("Registration Date", fullDate(date)), cell("Student Name", el("strong", "", name || "—")), cell("Age", plain(r.age) || "—"),
+      cell("City / School", plain(r.city) || "—"), cell("Phone Number", phoneText(r.phone) || "—"), cell("Email", plain(r.email) || "—"),
+      cell("Registration Status", el("span", `adm-status adm-status--${state.key}`, state.label)), cell("Actions", actions));
+    tr.dataset.registration = r.id;
+    return tr;
+  }));
+  showEmpty("admHistoryEmpty", shown, all.length, "No registrations yet.", "No registrations match this search.");
+}
+
+/* ── Generated reports: the two admissions folders ──
+   Which folder a report is in comes from where it is stored, never from today's date:
+     studentReports (saved by /api/report, from the launch of the 2027 cycle): 2027 Admissions.
+       A record that names another admissionYear is kept there and flagged for review.
+     completedSessions (saved by the previous version of the app): 2026 Admissions, when it
+       has a valid completion date. Without one it is shown there but flagged for review.
+   Folders are views over the stored records. Nothing is copied, moved or written. */
+const ADMISSION_FOLDERS = {
+  2026: { title: "2026 Admissions", about: "Reports saved by the previous version of CuriousAI, for the 2026 admissions cycle. Kept exactly as they were saved." },
+  2027: { title: "2027 Admissions", about: "The current admissions cycle. Every report saved from the launch of the 2027 cycle appears here." },
+};
+const STREAM_FILTER = { science: ["PCM", "PCB"], commerce: ["COMMERCE"], arts: ["ARTS"] };
+const streamKeyOf = (text, id) => {
+  const known = Object.entries(STREAM_FILTER).find(([, ids]) => ids.includes(plain(id)));
+  if (known) return known[0];
+  const t = plain(text).toLowerCase();
+  return t.includes("science") ? "science" : t.includes("commerce") ? "commerce" : t.includes("arts") || t.includes("humanities") ? "arts" : "none";
+};
+
+function reportRecords() {
+  const current = [..._studentReports.entries()].map(([id, d]) => {
+    const year = d.admissionYear === undefined || d.admissionYear === null ? 2027 : Number(d.admissionYear);
+    return { id, source: "current", folder: "2027", name: plain(d.name), age: plain(d.age), city: plain(d.city), phone: phoneText(d.phone),
+      stream: plain(d.stream), streamKey: streamKeyOf(d.stream, d.streamId), status: "ready",
+      date: timeOf(d.updatedAt) ?? timeOf(d.createdAt),
+      review: year === 2027 ? null : "This record names a different admissions year." };
+  });
+  const older = _adminSessions.map((s) => {
+    const date = timeOf(s.completedAt);
+    const stream = streamOf(s);
+    return { id: s._docId, source: "older", folder: "2026", session: s, name: plain(s.name), age: plain(s.age), city: plain(s.city), phone: phoneText(s.phone),
+      stream, streamKey: streamKeyOf(stream), status: stream ? "ready" : "incomplete", date,
+      review: date ? null : "No completion date was recorded." };
+  });
+  return [...current, ...older];
+}
+
+function renderFolderTiles(containerId) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  const records = reportRecords();
+  box.replaceChildren(...["2027", "2026"].map((year) => {
+    const inFolder = records.filter((r) => r.folder === year);
+    const ready = inFolder.filter((r) => r.status === "ready").length;
+    const review = inFolder.filter((r) => r.review).length;
+    const tile = el("button", "adm-folder-tile",
+      el("span", "adm-folder-tile-icon", "📁"),
+      el("span", "adm-folder-tile-text",
+        el("span", "adm-folder-tile-title", ADMISSION_FOLDERS[year].title, ...(year === "2027" ? [el("span", "adm-folder-tile-tag", "Current")] : [])),
+        el("span", "adm-folder-tile-count", `${ready} report${ready === 1 ? "" : "s"} ready`),
+        ...(review ? [el("span", "adm-folder-tile-review", `${review} need${review === 1 ? "s" : ""} review`)] : [])),
+      el("span", "adm-folder-tile-go", "→"));
+    tile.type = "button";
+    tile.dataset.folder = year;
+    tile.addEventListener("click", () => showAdminView("folder", { folder: year }));
+    return tile;
+  }));
+}
+
+function renderFolderTable() {
+  const year = _adminView.folder;
+  const tbody = document.getElementById("admFolderBody");
+  if (!tbody || !ADMISSION_FOLDERS[year]) return;
+  document.getElementById("admFolderTitle").textContent = ADMISSION_FOLDERS[year].title;
+  document.getElementById("admFolderSub").textContent = ADMISSION_FOLDERS[year].about;
+  const all = reportRecords().filter((r) => r.folder === year);
+  const flagged = all.filter((r) => r.review).length;
+  const note = document.getElementById("admFolderReview");
+  note.textContent = flagged ? `${flagged} record${flagged === 1 ? "" : "s"} in this folder need${flagged === 1 ? "s" : ""} review: the admissions year cannot be confirmed from what was stored. They are marked "Needs review".` : "";
+  note.classList.toggle("hidden", !flagged);
+  const search = document.getElementById("admFolderSearch").value.toLowerCase().trim();
+  const stream = document.getElementById("admFolderStream").value;
+  const status = document.getElementById("admFolderStatus").value;
+  const shown = sortRows(all.filter((r) => (stream === "all" || r.streamKey === stream)
+    && (status === "all" || (status === "review" ? !!r.review : r.status === status))
+    && (!search || [r.name, r.city, r.phone].join(" ").toLowerCase().includes(search))),
+    document.getElementById("admFolderSort").value);
+  tbody.replaceChildren(...shown.map((r) => {
+    const open = () => openReportRecord(r);
+    const statusCell = cell("Report Status",
+      el("span", `adm-status adm-status--${r.status}`, r.status === "ready" ? "Report ready" : "Incomplete"),
+      ...(r.review ? [" ", el("span", "adm-status adm-status--review", "Needs review")] : []));
+    if (r.review) statusCell.title = r.review;
+    const action = el("div", "adm-row-actions");
+    if (r.status === "ready") {
+      const view = el("button", "adm-view-btn", "View Report");
+      view.type = "button";
+      view.addEventListener("click", (e) => { e.stopPropagation(); open(); });
+      action.append(view);
+    } else {
+      action.append(el("span", "adm-muted", "Report not generated"));
+    }
+    if (r.source === "older") action.append(rowMenu(r.name, [{ text: "Delete record", className: "adm-menu-item--danger", run: () => deleteOlderSession(r) }]));
+    const tr = el("tr", r.status === "ready" ? "is-openable" : "",
+      cell("Date", fullDate(r.date)), cell("Student Name", el("strong", "", r.name || "—")), cell("Age", r.age || "—"),
+      cell("City / School", r.city || "—"), cell("Phone Number", r.phone || "—"), cell("Recommended Stream", r.stream || "—"),
+      statusCell, cell("Action", action));
+    tr.dataset.record = r.id;
+    if (r.status === "ready") {
+      tr.tabIndex = 0;
+      tr.setAttribute("aria-label", `Open the report for ${r.name || "this student"}`);
+      tr.addEventListener("click", open);
+      tr.addEventListener("keydown", (e) => { if (e.target === tr && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(); } });
+    }
+    return tr;
+  }));
+  showEmpty("admFolderEmpty", shown, all.length, "No reports in this folder yet.", "No reports match these filters.");
+}
+
+// A report row opens the report stored for exactly that record: by registration ID for the
+// 2027 cycle, by its own document ID for older records.
+function openReportRecord(record) {
+  if (record.source === "current") {
+    showAdminView("report", { folder: record.folder, registrationId: record.id });
+    openRegistrationReport(record.id);
+  } else {
+    openStudentReport(record.session);
+  }
+}
+
+// Older records only (completedSessions). Same Firestore call and confirmation as before.
+async function deleteOlderSession(record) {
+  if (!confirm(`Permanently delete ${record.name || "this student"}'s session? This cannot be undone.`)) return;
+  try {
+    await fbDb.collection("completedSessions").doc(record.id).delete();
+  } catch (err) {
+    console.error("Delete session error:", err);
+    alert("The record could not be deleted. Please try again.");
+  }
+}
+
+function listenStudentReports() {
+  if (fbReportsUnsubscribe) { fbReportsUnsubscribe(); fbReportsUnsubscribe = null; }
+  fbReportsUnsubscribe = fbDb.collection("studentReports")
+    .orderBy("updatedAt", "desc")
+    .onSnapshot((snapshot) => {
+      _studentReports = new Map(snapshot.docs.map((d) => [d.id, d.data()]));
+      renderAdminView();
+    }, (err) => {
+      console.error("Student reports listener error:", err?.code ?? "unknown");
+      document.getElementById("admFolderEmpty").textContent = "Could not load reports. Check your connection and press Refresh.";
     });
-  }
+}
 
-  if (hasReport) {
-    card.addEventListener("click", () => openStudentReport(s));
-  }
-  return card;
+function shortDate(timestamp) {
+  return typeof timestamp?.toDate === "function"
+    ? timestamp.toDate().toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—";
 }
 
 // Firestore timestamp to Date. Missing or malformed values count as "now".
@@ -3065,7 +3123,9 @@ function listenPendingRequests() {
     .where("status", "==", "pending")
     .orderBy("createdAt", "desc")
     .onSnapshot((snapshot) => {
-      renderPendingCards(snapshot.docs.map(d => ({ ...d.data(), id: d.id })));
+      _pendingDocs = snapshot.docs.map(d => ({ ...d.data(), id: d.id }));
+      renderPendingCards(pendingRequests());
+      renderAdminView();
     }, (err) => {
       console.error("Pending requests listener error:", err);
     });
@@ -3081,7 +3141,7 @@ function listenSessionHistory() {
     .onSnapshot(snap => {
       _approvedDocs = snap.docs.map(d => ({ ...d.data(), id: d.id }));
       updateHistoryCounts();
-      renderHistoryCards();
+      renderAdminView();
     }, err => { console.error("Approved listener error:", err); });
 
   fbRejectedUnsubscribe = fbDb.collection("sessionRequests")
@@ -3090,7 +3150,7 @@ function listenSessionHistory() {
     .onSnapshot(snap => {
       _rejectedDocs = snap.docs.map(d => ({ ...d.data(), id: d.id }));
       updateHistoryCounts();
-      renderHistoryCards();
+      renderAdminView();
     }, err => { console.error("Rejected listener error:", err); });
 }
 
@@ -3099,67 +3159,6 @@ function updateHistoryCounts() {
   const rejectedEl = document.getElementById("admRejectedCount");
   if (approvedEl) approvedEl.textContent = _approvedDocs.length;
   if (rejectedEl) rejectedEl.textContent = _rejectedDocs.length;
-}
-
-function renderHistoryCards() {
-  const grid     = document.getElementById("admHistoryGrid");
-  const emptyEl  = document.getElementById("historyEmpty");
-  if (!grid) return;
-
-  const tabApprovedEl = document.getElementById("admTabApproved");
-  const tabRejectedEl = document.getElementById("admTabRejected");
-  const isRejected = tabRejectedEl && tabRejectedEl.classList.contains("active") &&
-                     tabApprovedEl && !tabApprovedEl.classList.contains("active");
-  const docs = isRejected ? _rejectedDocs : _approvedDocs;
-
-  grid.querySelectorAll(".adm-history-card").forEach(c => c.remove());
-
-  if (docs.length === 0) {
-    if (emptyEl) { emptyEl.style.display = "block"; }
-    return;
-  }
-  if (emptyEl) { emptyEl.style.display = "none"; }
-
-  docs.forEach((req, idx) => {
-    const createdAt = dateOf(req.createdAt);
-    const minutesAgo = Math.floor((Date.now() - createdAt.getTime()) / 60000);
-    const timeAgo = minutesAgo < 1 ? "just now"
-      : minutesAgo < 60 ? `${minutesAgo} minute${minutesAgo!==1?"s":""} ago`
-      : minutesAgo < 1440 ? `${Math.floor(minutesAgo/60)} hour${Math.floor(minutesAgo/60)!==1?"s":""} ago`
-      : `${Math.floor(minutesAgo/1440)} day${Math.floor(minutesAgo/1440)!==1?"s":""} ago`;
-
-    const statusClass = req.status === "approved" ? "adm-history-status--approved" : "adm-history-status--rejected";
-    const statusLabel = req.status === "approved" ? "APPROVED" : "REJECTED";
-
-    const delBtn = el("button", "adm-history-delete", "✕ Delete");
-    delBtn.dataset.uid = req.id;
-    const card = el("div", "adm-history-card",
-      el("div", "adm-history-card-header",
-        el("div", "adm-req-avatar", initialsOf(req.name)),
-        requestInfo(req),
-        el("span", `adm-history-status ${statusClass}`, statusLabel)),
-      requestDetails(req, "adm-history-details"),
-      styledEl("div", "adm-req-time", "margin-top:.4rem;", timeAgo),
-      styledEl("div", "adm-req-actions", "margin-top:.7rem;", delBtn));
-    card.style.animationDelay = `${idx * 0.04}s`;
-
-    delBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const uid = e.currentTarget.dataset.uid;
-      if (!confirm(`Delete this record for ${plain(req.name) || "this student"}? This cannot be undone.`)) return;
-      e.currentTarget.disabled = true;
-      e.currentTarget.textContent = "Deleting…";
-      try {
-        await fbDb.collection("sessionRequests").doc(uid).delete();
-      } catch(err) {
-        console.error("Delete error:", err);
-        e.currentTarget.disabled = false;
-        e.currentTarget.textContent = "✕ Delete";
-      }
-    });
-
-    grid.appendChild(card);
-  });
 }
 
 function renderPendingCards(requests) {
@@ -3179,55 +3178,97 @@ function renderPendingCards(requests) {
   emptyEl.style.display = "none";
 
   requests.forEach((req, idx) => {
-    const createdAt = dateOf(req.createdAt);
-    const minutesAgo = Math.floor((Date.now() - createdAt.getTime()) / 60000);
-    const timeAgo = minutesAgo < 1 ? "just now"
+    const registered = timeOf(req.createdAt);
+    const minutesAgo = registered ? Math.floor((Date.now() - registered.getTime()) / 60000) : null;
+    const timeAgo = minutesAgo === null ? "" : minutesAgo < 1 ? "just now"
       : minutesAgo < 60 ? `${minutesAgo} minute${minutesAgo!==1?"s":""} ago`
-      : `${Math.floor(minutesAgo/60)} hour${Math.floor(minutesAgo/60)!==1?"s":""} ago`;
+      : minutesAgo < 1440 ? `${Math.floor(minutesAgo/60)} hour${Math.floor(minutesAgo/60)!==1?"s":""} ago`
+      : `${Math.floor(minutesAgo/1440)} day${Math.floor(minutesAgo/1440)!==1?"s":""} ago`;
 
-    const approveBtn = el("button", "adm-req-approve", "✓ Approve");
-    const rejectBtn  = el("button", "adm-req-reject", "✕ Reject");
-    approveBtn.dataset.uid = req.id;
-    rejectBtn.dataset.uid  = req.id;
     const card = el("div", "adm-req-card",
       el("div", "adm-req-header",
         el("div", "adm-req-avatar", initialsOf(req.name)),
         requestInfo(req),
         el("div", "adm-req-time", timeAgo)),
       requestDetails(req, "adm-req-details"),
-      el("div", "adm-req-actions", approveBtn, " ", rejectBtn));
+      el("div", "adm-req-registered", `Registered ${fullDate(registered)}`),
+      el("div", "adm-req-actions", ...decisionButtons(req).flatMap((b, i) => (i ? [" ", b] : [b]))));
     card.style.animationDelay = `${idx * 0.05}s`;
-
-    approveBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const uid = e.currentTarget.dataset.uid;
-      e.currentTarget.disabled = true;
-      e.currentTarget.textContent = "Approving…";
-      try {
-        await fbDb.collection("sessionRequests").doc(uid).update({ status: "approved" });
-      } catch(err) {
-        console.error("Approve error:", err);
-        e.currentTarget.disabled = false;
-        e.currentTarget.textContent = "✓ Approve";
-      }
-    });
-
-    rejectBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const uid = e.currentTarget.dataset.uid;
-      e.currentTarget.disabled = true;
-      e.currentTarget.textContent = "Rejecting…";
-      try {
-        await fbDb.collection("sessionRequests").doc(uid).update({ status: "rejected" });
-      } catch(err) {
-        console.error("Reject error:", err);
-        e.currentTarget.disabled = false;
-        e.currentTarget.textContent = "✕ Reject";
-      }
-    });
-
     grid.appendChild(card);
   });
+}
+
+// Opens the report saved for exactly this registration ID, read again so it is the latest.
+async function openRegistrationReport(registrationId) {
+  const viewer = document.getElementById("admReportViewer");
+  const body = document.getElementById("admViewerBody");
+  const status = document.getElementById("admViewerStatus");
+  const pdf = document.getElementById("admViewerPdf");
+  _viewerReport = null;
+  pdf.disabled = true;
+  status.textContent = "";
+  document.getElementById("admViewerName").textContent = "Loading report…";
+  document.getElementById("admViewerMeta").textContent = "";
+  body.replaceChildren();
+  viewer.dataset.registration = registrationId;
+  const problem = (message) => { if (viewer.dataset.registration === registrationId) { document.getElementById("admViewerName").textContent = "Report not available"; status.textContent = message; } };
+  let data;
+  try {
+    interviewEngine = interviewEngine || await loadInterviewEngine();
+    const snap = await fbDb.collection("studentReports").doc(registrationId).get();
+    if (viewer.dataset.registration !== registrationId) return; // another report was opened meanwhile
+    if (!snap.exists) return problem("No report has been saved for this registration.");
+    data = snap.data();
+  } catch (err) {
+    console.error("Report load error:", err?.code ?? "unknown");
+    return problem("The report could not be loaded. Check your connection and try again.");
+  }
+  if (plain(data.registrationId) !== registrationId) return problem("This record does not match the registration, so it is not shown.");
+  try {
+    const report = JSON.parse(String(data.report ?? ""));
+    body.replaceChildren(...reportNodes(report));
+    _viewerReport = report;
+  } catch (err) {
+    body.replaceChildren();
+    return problem("This report was saved in a form this page cannot show.");
+  }
+  document.getElementById("admViewerName").textContent = plain(data.name) || "—";
+  document.getElementById("admViewerMeta").textContent = [
+    plain(data.age) && `Age ${plain(data.age)}`, plain(data.city), plain(data.phone), plain(data.email),
+    `Registered ${shortDate(data.registrationCreatedAt)}`, `Report saved ${shortDate(data.updatedAt ?? data.createdAt)}`,
+    `Registration ${registrationId}`,
+  ].filter(Boolean).join(" · ");
+  pdf.disabled = false;
+}
+
+// Empties the report view when another view is shown, so no report stays on the page.
+function clearReportViewer() {
+  const viewer = document.getElementById("admReportViewer");
+  if (!viewer) return;
+  delete viewer.dataset.registration;
+  document.getElementById("admViewerBody").replaceChildren();
+  _viewerReport = null;
+}
+
+// The same PDF the student can download, made on this computer from the saved report.
+function downloadViewerReport() {
+  const status = document.getElementById("admViewerStatus");
+  if (!_viewerReport) return;
+  try {
+    const bytes = interviewEngine.createReportPdf(_viewerReport);
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    const link = el("a", "");
+    link.href = url;
+    link.download = interviewEngine.PDF_FILENAME;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    status.textContent = "PDF ready.";
+  } catch (err) {
+    console.error("Admin PDF failed:", err?.message ?? "unknown");
+    status.textContent = "The PDF could not be made from this report.";
+  }
 }
 
 function renderAdminDashboard() {
@@ -3236,82 +3277,38 @@ function renderAdminDashboard() {
   listenPendingRequests();
   listenSessionHistory();
   listenCompletedSessions();
+  listenStudentReports();
 }
 
+// Records saved by the previous version of the app (the 2026 Admissions folder). Read without
+// ordering, so a record with no completion date still appears (flagged), instead of being
+// left out by Firestore. The header statistics count exactly what they counted before: the
+// records that have a completion date.
 function listenCompletedSessions() {
   if (fbCompletedUnsubscribe) { fbCompletedUnsubscribe(); fbCompletedUnsubscribe = null; }
 
-  const grid    = document.getElementById("admGrid");
-  const emptyEl = document.getElementById("admEmpty");
-  const showMessage = (color, message) => grid?.replaceChildren(styledEl("div", "",
-    `grid-column:1/-1;text-align:center;padding:40px;color:${color};font-family:var(--mono);font-size:.8rem;`, message));
-  showMessage("var(--txt3)", "Loading sessions…");
-  if (emptyEl) emptyEl.classList.add("hidden");
-
   fbCompletedUnsubscribe = fbDb.collection("completedSessions")
-    .orderBy("completedAt", "desc")
     .onSnapshot((snapshot) => {
       _adminSessions = snapshot.docs.map(d => {
         const data = d.data();
         return {
           ...data,
           _docId: d.id,
+          _counted: "completedAt" in data,
           date: dateOf(data.completedAt).toISOString(),
         };
-      });
+      }).sort((a, b) => (timeOf(b.completedAt)?.getTime() ?? -Infinity) - (timeOf(a.completedAt)?.getTime() ?? -Infinity));
 
-      document.getElementById("admTotalCount").textContent    = _adminSessions.length;
-      document.getElementById("admCompleteCount").textContent = _adminSessions.filter(streamOf).length;
-      document.getElementById("admSciCount").textContent      = _adminSessions.filter(s => streamOf(s).toLowerCase().includes("science")).length;
+      const counted = _adminSessions.filter(s => s._counted);
+      document.getElementById("admTotalCount").textContent    = counted.length;
+      document.getElementById("admCompleteCount").textContent = counted.filter(streamOf).length;
+      document.getElementById("admSciCount").textContent      = counted.filter(s => streamOf(s).toLowerCase().includes("science")).length;
 
-      renderAdminGrid(getCurrentFilter(), getCurrentSearch());
-
+      renderAdminView();
     }, (err) => {
       console.error("Completed sessions listener error:", err);
-      showMessage("var(--red)", "Failed to load sessions. Check Firestore rules and connection.");
+      document.getElementById("admFolderEmpty").textContent = "Could not load older reports. Check your connection and press Refresh.";
     });
-}
-
-function renderAdminGrid(filter, search) {
-  const sessions = _adminSessions;
-  const grid     = document.getElementById("admGrid");
-  const emptyEl  = document.getElementById("admEmpty");
-  const sort     = getCurrentSort();
-
-  let filtered = sessions.filter(s => {
-    const stream = streamOf(s).toLowerCase();
-    if (filter === "complete" && !stream) return false;
-    if (filter === "science"  && !stream.includes("science"))  return false;
-    if (filter === "commerce" && !stream.includes("commerce")) return false;
-    if (filter === "arts"     && !stream.includes("arts"))     return false;
-    if (search) {
-      const hay = [s.name, s.city, s.email, s.phone].map(plain).join(" ").toLowerCase();
-      if (!hay.includes(search)) return false;
-    }
-    return true;
-  });
-
-  // ── FOLDER MODE ──
-  if (sort === "stream") {
-    renderFolders(filtered, getStreamFolder, ["Science", "Commerce", "Arts", "Pending"]);
-    return;
-  }
-  if (sort === "date") {
-    renderFolders(filtered, getDateFolder, ["Today", "Yesterday", "This Week", "This Month"]);
-    return;
-  }
-
-  // ── DEFAULT FLAT GRID ──
-  grid.replaceChildren();
-  if (filtered.length === 0) {
-    emptyEl.classList.remove("hidden");
-    return;
-  }
-  emptyEl.classList.add("hidden");
-
-  filtered.forEach((s, idx) => {
-    grid.appendChild(buildAdminCard(s, idx));
-  });
 }
 
 function openStudentReport(session) {
@@ -3346,21 +3343,40 @@ function openStudentReport(session) {
   document.getElementById("dashLoading").style.display = "none";
   renderDashboard(S.reportData);
 
-  // Admin view: show Back to Dashboard, hide New Session
+  // Admin view: Back to its folder, Refresh and Logout; no New Session.
   const btnBackAdmin = document.getElementById("btnBackAdmin");
   const btnRestart   = document.getElementById("btnRestart");
-  if (btnBackAdmin) btnBackAdmin.classList.remove("hidden");
+  const legacyAdmin  = ["btnLegacyRefresh", "btnLegacyLogout"].map(id => document.getElementById(id));
+  if (btnBackAdmin) { btnBackAdmin.classList.remove("hidden"); btnBackAdmin.textContent = "← 2026 Admissions"; }
   if (btnRestart)   btnRestart.classList.add("hidden");
+  legacyAdmin.forEach(b => b?.classList.remove("hidden"));
+  _adminView = { name: "folder", folder: "2026", registrationId: null };
 
+  const leave = () => {
+    dash.classList.add("hidden");
+    btnBackAdmin.classList.add("hidden");
+    btnBackAdmin.textContent = "← Admin Dashboard";
+    legacyAdmin.forEach(b => b?.classList.add("hidden"));
+    if (btnRestart) btnRestart.classList.remove("hidden");
+  };
   if (btnBackAdmin) {
     btnBackAdmin.onclick = () => {
-      dash.classList.add("hidden");
-      btnBackAdmin.classList.add("hidden");
-      if (btnRestart) btnRestart.classList.remove("hidden");
-      openAdminDashboard().catch((err) => {
+      leave();
+      openAdminDashboard({ name: "folder", folder: "2026" }).catch((err) => {
         console.error("Admin check failed:", err);
         closeAdminDashboard();
       });
     };
   }
+  // Reads this one record again and redraws it. Gone: back to the folder.
+  if (legacyAdmin[0]) legacyAdmin[0].onclick = async () => {
+    try {
+      const snap = await fbDb.collection("completedSessions").doc(session._docId).get();
+      if (snap.exists) openStudentReport({ ...snap.data(), _docId: session._docId });
+      else btnBackAdmin.onclick();
+    } catch (err) {
+      console.error("Refresh failed:", err?.code ?? "unknown");
+    }
+  };
+  if (legacyAdmin[1]) legacyAdmin[1].onclick = () => { leave(); document.getElementById("btnAdminLogout").click(); };
 }

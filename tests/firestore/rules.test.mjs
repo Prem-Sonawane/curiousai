@@ -178,9 +178,8 @@ test("shared phone: two students each get their own registration", async () => {
   await assertSucceeds(ravi());
   const names = async (id) => (await student.doc(`sessionRequests/${id}`).get()).data().name;
   assert.deepEqual([await names(ASHA), await names(RAVI)], ["Asha", "Ravi"]);
-  // The phone can list its own registrations, so a returning student can choose theirs.
-  const own = await student.collection("sessionRequests").where("uid", "==", "student").limit(50).get();
-  assert.deepEqual(own.docs.map((d) => d.id).sort(), [ASHA, RAVI]);
+  // Only admins list registrations: the page never looks up earlier ones.
+  await assertFails(student.collection("sessionRequests").where("uid", "==", "student").limit(50).get());
 });
 
 test("shared phone: no registration can be overwritten, changed or deleted by the phone", async () => {
@@ -271,12 +270,12 @@ test("allow all: the mark is accepted on a new registration only while the setti
   assert.equal((await student.doc(`sessionRequests/${RAVI}`).get()).data().autoAdmitted, undefined);
 });
 
-test("existing registrations stored under the uid stay readable, decidable and listable", async () => {
+test("existing registrations stored under the uid are kept, readable and decidable", async () => {
   await env.withSecurityRulesDisabled((c) => c.firestore().doc("sessionRequests/student").set(request("student", { status: "approved" })));
   await assertSucceeds(student.doc("sessionRequests/student").get());
   await asha();
-  const own = await student.collection("sessionRequests").where("uid", "==", "student").limit(50).get();
-  assert.deepEqual(own.docs.map((d) => d.id).sort(), [ASHA, "student"]);
+  const all = await admin.collection("sessionRequests").get();
+  assert.ok(all.docs.some((d) => d.id === "student") && all.docs.some((d) => d.id === ASHA));
   await assertSucceeds(admin.doc("sessionRequests/student").update({ status: "rejected" }));
 });
 
@@ -288,57 +287,35 @@ function pageFunctions(db, S, extra = {}) {
   const limit = Number(script.match(/^const MAX_REGISTRATIONS_PER_PHONE = (\d+);/m)[1]);
   const problems = [];
   const waiting = [];
-  const chooser = [];
-  const make = new Function("fbDb", "firebase", "S", "plain", "showWaitingScreen", "showRegistrationChoice", "console", "alert", "MAX_REGISTRATIONS_PER_PHONE",
-    `${fn("newRegistrationId")}\n${fn("createSessionRequest")}\n${fn("afterPhoneVerified")}\n${fn("continueRegistration")}\n
-     return { createSessionRequest, afterPhoneVerified, continueRegistration, newRegistrationId };`);
-  const page = make(db, firebase, S, String, (id) => waiting.push(id), (uid, list) => chooser.push(list),
+  const make = new Function("fbDb", "firebase", "S", "showWaitingScreen", "console", "alert", "MAX_REGISTRATIONS_PER_PHONE",
+    `${fn("newRegistrationId")}\n${fn("createSessionRequest")}\n${fn("afterPhoneVerified")}\n
+     return { createSessionRequest, afterPhoneVerified, newRegistrationId };`);
+  const page = make(db, firebase, S, (id) => waiting.push(id),
     { error: (...e) => problems.push(e.join(" ")) }, (m) => problems.push(m), limit);
-  return { ...page, problems, waiting, chooser, ...extra };
+  return { ...page, problems, waiting, ...extra };
 }
 const typed = (name) => ({ name, age: "15", phone: PHONE, email: "student@example.invalid", city: "Test City" });
 
-test("the page: a second student on the same phone gets a new registration, never the first one", async () => {
+test("the page: every OTP verification on the same phone makes a new registration, never an earlier one", async () => {
   const S = typed("Asha");
   const page = pageFunctions(student, S);
-  await page.afterPhoneVerified("student"); // first time: registered at once
-  assert.deepEqual(page.problems, []);
-  assert.equal(page.waiting.length, 1);
+  await page.afterPhoneVerified("student");
   const ashaId = page.waiting[0];
   assert.match(ashaId, /^[A-Za-z0-9]{20}$/);
-  // Ravi now types his own details and verifies the same phone.
-  Object.assign(S, typed("Ravi"));
-  await page.afterPhoneVerified("student");
-  assert.equal(page.waiting.length, 1, "must not enter Asha's registration by itself");
-  assert.equal(page.chooser.length, 1);
-  assert.deepEqual(page.chooser[0].map((r) => r.name), ["Asha"]);
-  assert.equal(S.name, "Ravi", "Ravi's typed details must not be replaced");
-  assert.equal(S.registrationId, null);
-  // He chooses "Register as a new student".
-  assert.equal(await page.createSessionRequest("student"), true);
-  const raviId = page.waiting[1];
-  assert.notEqual(raviId, ashaId);
-  const saved = async (id) => (await student.doc(`sessionRequests/${id}`).get()).data();
-  assert.deepEqual([(await saved(ashaId)).name, (await saved(raviId)).name], ["Asha", "Ravi"]);
-  assert.equal((await saved(raviId)).uid, "student");
-  assert.equal((await student.doc("registrationCounts/student").get()).data().count, 2);
-  assert.deepEqual(page.problems, []);
-});
-
-test("the page: a returning student continues their own registration only when they choose it", async () => {
-  const S = typed("Asha");
-  const page = pageFunctions(student, S);
-  await page.afterPhoneVerified("student");
-  const ashaId = page.waiting[0];
   await admin.doc(`sessionRequests/${ashaId}`).update({ status: "approved" });
-  // Asha comes back another day; the form had different text typed in it.
-  Object.assign(S, typed("someone else"), { registrationId: null });
-  await page.afterPhoneVerified("student");
-  const [listed] = page.chooser.at(-1);
-  assert.equal(listed.status, "approved");
-  page.continueRegistration(listed);
-  assert.deepEqual([S.name, S.registrationId, page.waiting.at(-1)], ["Asha", ashaId, ashaId]);
-  assert.equal(page.waiting.length, 2);
+  // Asha's approval is on record. The phone is verified again, twice.
+  for (const name of ["Ravi", "Meera"]) {
+    Object.assign(S, typed(name), { registrationId: null });
+    await page.afterPhoneVerified("student");
+    assert.equal(S.name, name, "typed details must not be replaced");
+    assert.equal(S.registrationId, page.waiting.at(-1));
+  }
+  assert.equal(new Set(page.waiting).size, 3);
+  const saved = async (id) => (await student.doc(`sessionRequests/${id}`).get()).data();
+  assert.deepEqual(await Promise.all(page.waiting.map(async (id) => [(await saved(id)).name, (await saved(id)).status])),
+    [["Asha", "approved"], ["Ravi", "pending"], ["Meera", "pending"]]);
+  assert.equal((await student.doc("registrationCounts/student").get()).data().count, 3);
+  assert.deepEqual(page.problems, []);
 });
 
 test("the page: with allow all on, only the new registration is marked admitted", async () => {
@@ -361,7 +338,7 @@ test("the page: the registration limit gives a clear message and saves nothing",
   assert.equal(await page.createSessionRequest("student"), false);
   assert.equal(page.waiting.length, 0);
   assert.match(page.problems.at(-1), /most registrations allowed/);
-  assert.equal((await student.collection("sessionRequests").where("uid", "==", "student").limit(50).get()).size, 0);
+  assert.equal((await admin.collection("sessionRequests").where("uid", "==", "student").get()).size, 0);
 });
 
 test("the page's registration IDs are random and in the format the rules require", () => {

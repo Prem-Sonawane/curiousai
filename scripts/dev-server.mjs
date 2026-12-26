@@ -15,7 +15,7 @@ const ENV_FILE = fileURLToPath(new URL("../.env.local", import.meta.url));
 if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 process.env.VERCEL_ENV ??= "development";
 const { default: conversation } = await import("../api/conversation.mjs");
-const speech = { "/api/stt": (await import("../api/stt.mjs")).default, "/api/tts": (await import("../api/tts.mjs")).default };
+const speech = { "/api/stt": (await import("../api/stt.mjs")).default, "/api/tts": (await import("../api/tts.mjs")).default, "/api/report": (await import("../api/report.mjs")).default };
 
 const PORT = Number(process.env.PORT) || 8010;
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg" };
