@@ -87,7 +87,7 @@ Never bring back the deleted `api/gemini.js`, which let anyone spend the project
 
 ### Who may use the server endpoints
 
-`/api/conversation`, `/api/stt` and `/api/tts` accept only an **approved, phone-verified student** (`lib/auth.mjs`):
+`/api/conversation`, `/api/stt`, `/api/tts` and `/api/report` accept only an **approved, phone-verified student** (`lib/auth.mjs`). `/api/report` saves the finished report for admins with a service account (`FIREBASE_SERVICE_ACCOUNT`; FIRESTORE_MIGRATION.md §9). Without that variable it refuses every save, so local development needs nothing extra:
 
 - The page sends the student's Firebase ID token.
 - The server checks the token's signature, issuer, audience, expiry and sign-in time, and that the student signed in with a phone number.

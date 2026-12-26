@@ -30,8 +30,8 @@ test("inline CSS never contains data", () => {
 test("no page code can reach Gemini, and voice uses only the speech endpoints", () => {
   const code = read("script.js");
   assert.doesNotMatch(code, /\/api\/gemini|GEMINI_URL|\bgemini\s*\(/);
-  // Speech, plus the one server endpoint for the AI conversation, which holds the key itself.
-  assert.deepEqual([...code.matchAll(/\bfetch\(([^,)]+)/g)].map((m) => m[1]), ["CONFIG.STT_URL", "CONFIG.TTS_URL", '"/api/conversation"']);
+  // Speech, the one server endpoint for the AI conversation (which holds the key itself), and report saving.
+  assert.deepEqual([...code.matchAll(/\bfetch\(([^,)]+)/g)].map((m) => m[1]), ["CONFIG.STT_URL", "CONFIG.TTS_URL", '"/api/conversation"', '"/api/report"']);
   assert.doesNotMatch(code, /XMLHttpRequest|sendBeacon|WebSocket/);
   const voice = code.slice(code.indexOf("const VOICE = {"), code.indexOf("\n};", code.indexOf("const VOICE = {")));
   assert.doesNotMatch(voice, /console\.\w+\([^)]*transcript/i, "transcripts must not be logged");

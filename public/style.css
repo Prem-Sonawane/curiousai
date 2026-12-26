@@ -2141,35 +2141,6 @@ h1, h2, h3, .sec-title, .dh-stream, .ob-pitch h1 {
   color: var(--txt2);
 }
 
-/* ── Registration choice (phone used before) ─────────────── */
-.reg-list-title {
-  font-family: var(--mono);
-  font-size: .7rem;
-  letter-spacing: .08em;
-  color: var(--txt3);
-  margin: 1.1rem 0 .5rem;
-}
-.reg-list {
-  display: flex;
-  flex-direction: column;
-  gap: .45rem;
-  max-height: 14rem;
-  overflow-y: auto;
-}
-.reg-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: .8rem;
-  padding: .6rem .9rem;
-  background: var(--surf2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-.reg-item-name { font-size: .85rem; font-weight: 600; color: var(--txt1); }
-.reg-item-meta { font-size: .72rem; color: var(--txt3); margin-top: .15rem; }
-.reg-item .ob-admin-btn { margin-top: 0; flex-shrink: 0; }
-
 /* ── Waiting Screen: rejection block ─────────────────────── */
 .wait-rejected {
   margin-top: .8rem;
@@ -3296,3 +3267,22 @@ button.jr-card:hover { transform: translateY(-2px); box-shadow: var(--sh); borde
 .adm-switch input:disabled + .adm-switch-track { opacity: .5; }
 .adm-allow-state { font-size: .7rem; line-height: 1.4; color: var(--txt3); }
 .adm-req-auto { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; background: var(--goldD); color: var(--txt2); font-size: .68rem; }
+
+/* ═══ ADMIN: STUDENT REPORTS (list and viewer) ═══ */
+.adm-reports-filters { flex-wrap: wrap; gap: .6rem; padding: 0; margin: .8rem 0; }
+.adm-report-select { padding: .55rem .7rem; background: var(--surf2); color: var(--txt1); border: 1px solid var(--border); border-radius: 8px; font-size: .8rem; }
+.adm-reports-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+.adm-reports-table { width: 100%; border-collapse: collapse; font-size: .8rem; }
+.adm-reports-table th { text-align: left; padding: .6rem .7rem; font-family: var(--mono); font-size: .66rem; letter-spacing: .06em; color: var(--txt3); background: var(--surf2); white-space: nowrap; }
+.adm-reports-table td { padding: .6rem .7rem; border-top: 1px solid var(--border); color: var(--txt1); vertical-align: top; }
+.adm-reports-table tr.has-report { cursor: pointer; }
+.adm-reports-table tr.has-report:hover td, .adm-reports-table tr.has-report:focus td { background: var(--surf2); }
+.adm-report-tag { display: inline-block; padding: 1px 7px; border-radius: 6px; font-size: .7rem; background: var(--surf2); color: var(--txt2); white-space: nowrap; }
+.adm-report-tag--saved { background: var(--goldD); color: var(--txt1); }
+.adm-report-viewer { position: fixed; inset: 0; z-index: 9500; overflow-y: auto; background: var(--bg); padding: 1.2rem 1.4rem 3rem; }
+.adm-viewer-bar { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; padding: .8rem 1rem; background: var(--surf2); border: 1px solid var(--border); border-radius: 10px; }
+.adm-viewer-name { font-weight: 700; color: var(--txt1); }
+.adm-viewer-meta { font-size: .75rem; color: var(--txt3); margin-top: .2rem; }
+.adm-viewer-actions { display: flex; gap: .6rem; align-items: center; }
+.adm-viewer-status { font-size: .8rem; color: var(--txt2); margin: .6rem 0 0; }
+.adm-report-viewer .report-page { max-width: 980px; margin: 0 auto; }

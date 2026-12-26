@@ -505,51 +505,6 @@
   </div>
 </div>
 
-<!-- ══════════ WHO IS USING CURIOUSAI? ══════════
-     Shown after OTP only when this phone number already has registrations. Several students
-     may share one phone, so a new registration is never replaced by an earlier one. -->
-<div id="registrationScreen" class="onboarding hidden" style="position:fixed;inset:0;z-index:8500;">
-  <div class="ob-left">
-    <div class="ob-grid"></div>
-    <div class="ob-corner-glow"></div>
-    <div class="ob-hero">
-      <div class="ob-logo-wrap">
-        <div class="ob-logo-ring"></div>
-        <img src="https://i.postimg.cc/pdx6CC83/Gemini-Generated-Image-rooaqqrooaqqrooa-removebg-preview.png" alt="Curious AI" class="ob-logo"/>
-        <div class="ob-logo-pulse"></div>
-      </div>
-      <div class="ob-wordblock">
-        <div class="ob-name">CURIOUS<span>AI</span></div>
-        <div class="ob-tagline-line"><span class="ob-tl-bar"></span><span class="ob-tagline">Career Intelligence Platform</span><span class="ob-tl-bar"></span></div>
-      </div>
-    </div>
-    <div class="ob-pitch">
-      <h1><em>Who</em> is<br/>joining?</h1>
-    </div>
-  </div>
-  <div class="ob-right">
-    <div class="ob-card">
-      <div class="ob-card-top">
-        <span class="ob-card-badge">PHONE VERIFIED</span>
-        <div class="ob-live-dot"></div>
-      </div>
-      <h2>Who is using CuriousAI now?</h2>
-      <p class="otp-sent-msg">This phone number has been used to register before. Choose a new registration for the student you just entered, or continue an earlier registration.</p>
-      <div class="wait-details" id="regNewDetails"></div>
-      <button id="btnNewRegistration" class="ob-btn">
-        <span>Register as a new student</span>
-        <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      </button>
-      <p class="reg-list-title">Or continue an earlier registration:</p>
-      <div class="reg-list" id="regExisting"></div>
-      <p class="ob-err" id="regErr"></p>
-      <div class="otp-footer-row">
-        <button id="btnRegBack" class="ob-admin-btn" style="margin-top:0;">← Back</button>
-      </div>
-    </div>
-  </div>
-</div>
-
 <!-- ══════════ WAITING SCREEN ══════════ -->
 <div id="waitingScreen" class="onboarding hidden" style="position:fixed;inset:0;z-index:8000;">
   <div class="ob-left">
@@ -710,9 +665,47 @@
         <div class="adm-history-empty" id="historyEmpty">No records yet</div>
       </div>
     </div>
+    <!-- ══ STUDENT REPORTS: every registration, and the report saved for it ══ -->
+    <div class="adm-history-section adm-reports-section" id="admReportsSection">
+      <div class="adm-history-heading">Student Reports</div>
+      <p class="adm-pending-sub">One row per registration. Click a student with a saved report to open the report for that registration.</p>
+      <div class="adm-search-bar adm-reports-filters">
+        <div class="adm-search-wrap">
+          <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.7"/><path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <input type="text" id="admReportSearch" placeholder="Search by name, city or phone…" class="adm-search-input" aria-label="Search student reports"/>
+        </div>
+        <select id="admReportStream" class="adm-report-select" aria-label="Recommended stream">
+          <option value="all">All streams</option>
+          <option value="science">Science</option>
+          <option value="commerce">Commerce</option>
+          <option value="arts">Arts / Humanities</option>
+        </select>
+        <select id="admReportState" class="adm-report-select" aria-label="Report status">
+          <option value="all">All reports</option>
+          <option value="saved">Report saved</option>
+          <option value="none">No report yet</option>
+        </select>
+        <select id="admRegState" class="adm-report-select" aria-label="Registration status">
+          <option value="all">All registrations</option>
+          <option value="approved">Approved</option>
+          <option value="admitted">Admitted automatically</option>
+          <option value="pending">Pending</option>
+          <option value="rejected">Rejected</option>
+        </select>
+      </div>
+      <div class="adm-reports-wrap">
+        <table class="adm-reports-table">
+          <thead>
+            <tr><th scope="col">Student</th><th scope="col">Age</th><th scope="col">City</th><th scope="col">Registered</th><th scope="col">Verified phone</th><th scope="col">Registration</th><th scope="col">Recommended stream</th><th scope="col">Report</th><th scope="col">Report date</th></tr>
+          </thead>
+          <tbody id="admReportsBody"></tbody>
+        </table>
+      </div>
+      <div class="adm-history-empty" id="admReportsEmpty">No students yet</div>
+    </div>
     <!-- ══ DIVIDER ══ -->
     <div class="adm-section-divider">
-      <span>Completed Sessions</span>
+      <span>Older Completed Sessions (previous app version)</span>
     </div>
     <div class="adm-search-bar">
       <div class="adm-search-wrap">
@@ -752,6 +745,23 @@
     </div>
     <div class="adm-grid" id="admGrid"></div>
   </div>
+</div>
+
+<!-- ══════════ ADMIN: ONE STUDENT'S REPORT ══════════
+     The same sheets, sections and charts the student saw, drawn from the saved report. -->
+<div id="admReportViewer" class="adm-report-viewer hidden" role="dialog" aria-modal="true" aria-labelledby="admViewerName">
+  <div class="adm-viewer-bar">
+    <div>
+      <div class="adm-viewer-name" id="admViewerName"></div>
+      <div class="adm-viewer-meta" id="admViewerMeta"></div>
+    </div>
+    <div class="adm-viewer-actions">
+      <button class="report-download" id="admViewerPdf">Download as PDF</button>
+      <button class="adm-logout" id="admViewerClose">✕ Close</button>
+    </div>
+  </div>
+  <p class="adm-viewer-status" id="admViewerStatus" role="status"></p>
+  <div class="report-page"><div class="report-body" id="admViewerBody"></div></div>
 </div>
 
 <div id="adminToast" class="adm-toast hidden">Dashboard refreshed ✓</div>

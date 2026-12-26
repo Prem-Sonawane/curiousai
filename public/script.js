@@ -582,10 +582,9 @@ async function verifyOTP() {
    FIREBASE — PART 3: STUDENT REGISTRATIONS
    One registration (a sessionRequests document) per student. Several students may share one
    verified phone number, and Firebase gives that phone one account (uid), so the uid never
-   decides who the student is. A new registration always uses the details typed on this page.
-   An earlier registration is used only when someone picks it on the "Who is using CuriousAI
-   now?" screen. firestore.rules enforces ownership, the verified phone number and admin-only
-   decisions, not this file.
+   decides who the student is. Every OTP verification creates a new registration, with the
+   details typed on this page; earlier registrations are never shown or reused. firestore.rules
+   enforces ownership, the verified phone number and admin-only decisions, not this file.
 ═══════════════════════════════════════════════════════════ */
 const MAX_REGISTRATIONS_PER_PHONE = 50; // the same limit is in firestore.rules
 
@@ -601,20 +600,12 @@ function newRegistrationId() {
   return id;
 }
 
-// After OTP. With no earlier registration on this phone, registers the new student at once.
-// Otherwise asks who is using the app; it never picks an earlier registration by itself.
+// After OTP: always a new registration, with the details typed on this page. Several students
+// may share one phone, and so one Firebase account; an earlier registration is never shown,
+// chosen or reused.
 async function afterPhoneVerified(uid) {
   S.registrationId = null;
-  let earlier = [];
-  try {
-    const snap = await fbDb.collection("sessionRequests").where("uid", "==", uid).limit(MAX_REGISTRATIONS_PER_PHONE).get();
-    earlier = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
-  } catch (err) {
-    // Earlier registrations cannot be listed: register the new student, never guess.
-    console.error("Registrations read error:", err?.code ?? "unknown");
-  }
-  if (earlier.length === 0) return createSessionRequest(uid);
-  showRegistrationChoice(uid, earlier);
+  return createSessionRequest(uid);
 }
 
 // Always a new registration, with the details typed on this page. Resolves to true once saved.
@@ -678,63 +669,6 @@ async function createSessionRequest(uid) {
   return true;
 }
 
-// The student picked an earlier registration made on this phone: use its stored details.
-function continueRegistration(saved) {
-  S.name  = plain(saved.name)  || S.name;
-  S.age   = plain(saved.age)   || S.age;
-  S.phone = plain(saved.phone) || S.phone;
-  S.email = plain(saved.email) || S.email;
-  S.city  = plain(saved.city)  || S.city;
-  S.registrationId = saved.id;
-  showWaitingScreen(saved.id);
-}
-
-function registrationStatus(r) {
-  if (r.status === "approved") return "Approved";
-  if (r.status === "rejected") return "Not approved";
-  if (r.status === "pending" && r.autoAdmitted === true) return "Admitted";
-  return "Waiting for approval";
-}
-
-function showRegistrationChoice(uid, earlier) {
-  const screen = document.getElementById("registrationScreen");
-  const errEl = document.getElementById("regErr");
-  document.getElementById("otpScreen").classList.add("hidden");
-  errEl.textContent = "";
-
-  document.getElementById("regNewDetails").replaceChildren(...[
-    ["NAME", S.name], ["AGE", S.age], ["CITY", S.city],
-  ].map(([label, value]) => el("div", "wait-detail-item",
-    el("span", "wait-detail-label", label),
-    el("span", "wait-detail-val", value))));
-
-  const newBtn = document.getElementById("btnNewRegistration");
-  newBtn.disabled = false;
-  newBtn.onclick = async () => {
-    newBtn.disabled = true;
-    if (!(await createSessionRequest(uid))) newBtn.disabled = false;
-  };
-
-  const newestFirst = [...earlier].sort((a, b) => dateOf(b.createdAt) - dateOf(a.createdAt));
-  document.getElementById("regExisting").replaceChildren(...newestFirst.map((r) => {
-    const when = dateOf(r.createdAt);
-    const go = el("button", "ob-admin-btn", "Continue");
-    go.addEventListener("click", () => continueRegistration(r));
-    return el("div", "reg-item",
-      el("div", "",
-        el("div", "reg-item-name", plain(r.name) || "—"),
-        el("div", "reg-item-meta", `${plain(r.city) || "—"} · registered ${when.toLocaleDateString()} · ${registrationStatus(r)}`)),
-      go);
-  }));
-
-  document.getElementById("btnRegBack").onclick = async () => {
-    screen.classList.add("hidden");
-    S.registrationId = null;
-    try { await fbAuth.signOut(); } catch (e) { /* signed out anyway when the page closes */ }
-  };
-  screen.classList.remove("hidden");
-}
-
 // Watches one registration, by its ID, and lets the student in only on its own decision.
 function showWaitingScreen(registrationId) {
   const screen = document.getElementById("waitingScreen");
@@ -742,7 +676,6 @@ function showWaitingScreen(registrationId) {
 
   document.getElementById("onboarding").style.display = "none";
   document.getElementById("otpScreen").classList.add("hidden");
-  document.getElementById("registrationScreen").classList.add("hidden");
 
   const detailsEl = document.getElementById("waitDetails");
   detailsEl.replaceChildren(...[
@@ -1965,6 +1898,35 @@ async function showReport() {
   }
   actions.classList.remove("hidden");
   markDone("report");
+  saveReport(careerReport);
+}
+
+/* ═══ SAVING THE REPORT FOR ADMINS ═════════════════════════
+   Sends the finished report to /api/report, which checks the sign-in and the registration and
+   stores it for admins as studentReports/{registrationId}. Nothing on the page changes. Saves
+   run one after another, so the last report shown is the one kept, and a repeat updates the
+   same record. A failed save is retried twice, then dropped quietly.
+   OFF until the report page stops saying the report "is not saved anywhere"
+   (FIRESTORE_MIGRATION.md §9). The local test student is never saved. */
+const REPORT_SAVING = { enabled: false };
+let reportSaves = Promise.resolve();
+function saveReport(report) {
+  if (!REPORT_SAVING.enabled || S.isTestStudent || !S.registrationId || !report) return reportSaves;
+  const body = JSON.stringify({ report });
+  reportSaves = reportSaves.then(() => postReport(body)).catch(() => false);
+  return reportSaves;
+}
+
+async function postReport(body) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch("/api/report", { method: "POST", headers: await authHeaders(), body });
+      if (response.ok) return true;
+      if (response.status >= 400 && response.status < 500 && response.status !== 429) return false; // retrying will not help
+    } catch { /* offline for a moment: try again */ }
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+  }
+  return false;
 }
 
 function reportProblem(incomplete) {
@@ -2547,6 +2509,10 @@ let _approvedDocs = [];
 let _rejectedDocs = [];
 let fbCompletedUnsubscribe = null;
 let _adminSessions = [];
+let _pendingDocs = [];
+let fbReportsUnsubscribe = null;
+let _studentReports = new Map(); // registration ID -> saved report document
+let _viewerReport = null;        // the report open in the viewer
 let _adminUid = null; // set only after the allowlist check passes
 
 /* Admins are the documents in admins/{uid}. This check only decides what the page
@@ -2583,12 +2549,17 @@ function closeAdminDashboard() {
   if (fbRejectedUnsubscribe)  { fbRejectedUnsubscribe();  fbRejectedUnsubscribe  = null; }
   if (fbCompletedUnsubscribe) { fbCompletedUnsubscribe(); fbCompletedUnsubscribe = null; }
   if (fbAccessUnsubscribe)    { fbAccessUnsubscribe();    fbAccessUnsubscribe    = null; }
+  if (fbReportsUnsubscribe)   { fbReportsUnsubscribe();   fbReportsUnsubscribe   = null; }
   _adminUid = null;
   _accessSetting = null;
   showAccessSetting();
   _adminSessions = [];
   _approvedDocs = [];
   _rejectedDocs = [];
+  _pendingDocs = [];
+  _studentReports = new Map();
+  closeReportViewer();
+  renderStudentReports();
   renderPendingCards([]);
   updateHistoryCounts();
   renderHistoryCards();
@@ -2694,6 +2665,12 @@ document.addEventListener("DOMContentLoaded", () => {
     renderAdminGrid(getCurrentFilter(), getCurrentSearch());
   });
 
+  document.getElementById("admReportSearch").addEventListener("input", renderStudentReports);
+  for (const id of ["admReportStream", "admReportState", "admRegState"]) document.getElementById(id).addEventListener("change", renderStudentReports);
+  document.getElementById("admViewerClose").addEventListener("click", closeReportViewer);
+  document.getElementById("admViewerPdf").addEventListener("click", downloadViewerReport);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeReportViewer(); });
+
   initSortDropdown();
 
   const tabApproved = document.getElementById("admTabApproved");
@@ -2721,6 +2698,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (fbApprovedUnsubscribe)  { fbApprovedUnsubscribe();  fbApprovedUnsubscribe  = null; }
       if (fbRejectedUnsubscribe)  { fbRejectedUnsubscribe();  fbRejectedUnsubscribe  = null; }
       if (fbCompletedUnsubscribe) { fbCompletedUnsubscribe(); fbCompletedUnsubscribe = null; }
+      if (fbReportsUnsubscribe)   { fbReportsUnsubscribe();   fbReportsUnsubscribe   = null; }
       renderAdminDashboard();
 
       const toast = document.getElementById("adminToast");
@@ -3065,7 +3043,9 @@ function listenPendingRequests() {
     .where("status", "==", "pending")
     .orderBy("createdAt", "desc")
     .onSnapshot((snapshot) => {
-      renderPendingCards(snapshot.docs.map(d => ({ ...d.data(), id: d.id })));
+      _pendingDocs = snapshot.docs.map(d => ({ ...d.data(), id: d.id }));
+      renderPendingCards(_pendingDocs);
+      renderStudentReports();
     }, (err) => {
       console.error("Pending requests listener error:", err);
     });
@@ -3082,6 +3062,7 @@ function listenSessionHistory() {
       _approvedDocs = snap.docs.map(d => ({ ...d.data(), id: d.id }));
       updateHistoryCounts();
       renderHistoryCards();
+      renderStudentReports();
     }, err => { console.error("Approved listener error:", err); });
 
   fbRejectedUnsubscribe = fbDb.collection("sessionRequests")
@@ -3091,6 +3072,7 @@ function listenSessionHistory() {
       _rejectedDocs = snap.docs.map(d => ({ ...d.data(), id: d.id }));
       updateHistoryCounts();
       renderHistoryCards();
+      renderStudentReports();
     }, err => { console.error("Rejected listener error:", err); });
 }
 
@@ -3230,12 +3212,179 @@ function renderPendingCards(requests) {
   });
 }
 
+/* ═══ ADMIN: STUDENT REPORTS ═════════════════════════════
+   One row per registration (every sessionRequests document the dashboard already watches),
+   joined with the report saved for that registration ID, if any. A report is opened by its
+   registration ID only, never by name or phone, so students who share a phone stay apart.
+   Older reports were never stored and cannot be shown. firestore.rules lets only admins read
+   studentReports; this page cannot widen that.
+═══════════════════════════════════════════════════════════ */
+function listenStudentReports() {
+  if (fbReportsUnsubscribe) { fbReportsUnsubscribe(); fbReportsUnsubscribe = null; }
+  fbReportsUnsubscribe = fbDb.collection("studentReports")
+    .orderBy("updatedAt", "desc")
+    .onSnapshot((snapshot) => {
+      _studentReports = new Map(snapshot.docs.map((d) => [d.id, d.data()]));
+      renderStudentReports();
+    }, (err) => {
+      console.error("Student reports listener error:", err?.code ?? "unknown");
+      document.getElementById("admReportsEmpty").textContent = "Could not load student reports. Check your connection and refresh.";
+    });
+}
+
+function registrationState(r) {
+  if (!r) return { key: "deleted", label: "Record deleted" };
+  if (r.status === "approved") return { key: "approved", label: "Approved" };
+  if (r.status === "rejected") return { key: "rejected", label: "Rejected" };
+  if (r.status === "pending" && r.autoAdmitted === true) return { key: "admitted", label: "Admitted automatically" };
+  return { key: "pending", label: "Pending" };
+}
+
+function shortDate(timestamp) {
+  return typeof timestamp?.toDate === "function"
+    ? timestamp.toDate().toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—";
+}
+
+// Every registration, newest first, with its saved report. A report whose registration was
+// deleted still appears, from the details saved with it.
+function studentReportRows() {
+  const registrations = new Map([..._pendingDocs, ..._approvedDocs, ..._rejectedDocs].map((r) => [r.id, r]));
+  const ids = new Set([...registrations.keys(), ..._studentReports.keys()]);
+  const time = (t) => (typeof t?.toMillis === "function" ? t.toMillis() : 0);
+  return [...ids].map((id) => {
+    const reg = registrations.get(id);
+    const report = _studentReports.get(id) ?? null;
+    const from = reg ?? report ?? {};
+    const phone = plain(report?.phone) || (plain(reg?.phone) ? `+91${plain(reg.phone)}` : "");
+    return {
+      id, report, state: registrationState(reg),
+      name: plain(from.name), age: plain(from.age), city: plain(from.city), phone,
+      registered: reg?.createdAt ?? report?.registrationCreatedAt ?? null,
+    };
+  }).sort((a, b) => time(b.registered) - time(a.registered));
+}
+
+const STREAM_FILTER = { science: ["PCM", "PCB"], commerce: ["COMMERCE"], arts: ["ARTS"] };
+
+function renderStudentReports() {
+  const tbody = document.getElementById("admReportsBody");
+  const empty = document.getElementById("admReportsEmpty");
+  if (!tbody) return;
+  const search = document.getElementById("admReportSearch").value.toLowerCase().trim();
+  const stream = document.getElementById("admReportStream").value;
+  const saved = document.getElementById("admReportState").value;
+  const reg = document.getElementById("admRegState").value;
+  const all = studentReportRows();
+  const rows = all.filter((row) => {
+    if (saved === "saved" && !row.report) return false;
+    if (saved === "none" && row.report) return false;
+    if (reg !== "all" && row.state.key !== reg) return false;
+    if (stream !== "all" && !(row.report && STREAM_FILTER[stream].includes(plain(row.report.streamId)))) return false;
+    if (search && ![row.name, row.city, row.phone].join(" ").toLowerCase().includes(search)) return false;
+    return true;
+  });
+  tbody.replaceChildren(...rows.map((row) => {
+    const cell = (...content) => el("td", "", ...content);
+    const tag = row.report ? el("span", "adm-report-tag adm-report-tag--saved", "Saved") : el("span", "adm-report-tag", "Not completed");
+    const tr = el("tr", row.report ? "has-report" : "",
+      cell(el("strong", "", row.name || "—")), cell(row.age || "—"), cell(row.city || "—"), cell(shortDate(row.registered)),
+      cell(row.phone || "—"), cell(el("span", "adm-report-tag", row.state.label)), cell(plain(row.report?.stream) || "—"),
+      cell(tag), cell(row.report ? shortDate(row.report.updatedAt ?? row.report.createdAt) : "—"));
+    tr.dataset.registration = row.id;
+    if (row.report) {
+      tr.tabIndex = 0;
+      tr.setAttribute("aria-label", `Open the report for ${row.name || "this student"}`);
+      const open = () => openRegistrationReport(row.id);
+      tr.addEventListener("click", open);
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    }
+    return tr;
+  }));
+  empty.textContent = all.length ? "No students match these filters" : "No students yet";
+  empty.style.display = rows.length ? "none" : "block";
+}
+
+// Opens the report saved for exactly this registration ID, read again so it is the latest.
+async function openRegistrationReport(registrationId) {
+  const viewer = document.getElementById("admReportViewer");
+  const body = document.getElementById("admViewerBody");
+  const status = document.getElementById("admViewerStatus");
+  const pdf = document.getElementById("admViewerPdf");
+  _viewerReport = null;
+  pdf.disabled = true;
+  status.textContent = "";
+  document.getElementById("admViewerName").textContent = "Loading report…";
+  document.getElementById("admViewerMeta").textContent = "";
+  body.replaceChildren();
+  viewer.classList.remove("hidden");
+  viewer.dataset.registration = registrationId;
+  const problem = (message) => { if (viewer.dataset.registration === registrationId) { document.getElementById("admViewerName").textContent = "Report not available"; status.textContent = message; } };
+  let data;
+  try {
+    interviewEngine = interviewEngine || await loadInterviewEngine();
+    const snap = await fbDb.collection("studentReports").doc(registrationId).get();
+    if (viewer.dataset.registration !== registrationId) return; // another report was opened meanwhile
+    if (!snap.exists) return problem("No report has been saved for this registration.");
+    data = snap.data();
+  } catch (err) {
+    console.error("Report load error:", err?.code ?? "unknown");
+    return problem("The report could not be loaded. Check your connection and try again.");
+  }
+  if (plain(data.registrationId) !== registrationId) return problem("This record does not match the registration, so it is not shown.");
+  try {
+    const report = JSON.parse(String(data.report ?? ""));
+    body.replaceChildren(...reportNodes(report));
+    _viewerReport = report;
+  } catch (err) {
+    body.replaceChildren();
+    return problem("This report was saved in a form this page cannot show.");
+  }
+  document.getElementById("admViewerName").textContent = plain(data.name) || "—";
+  document.getElementById("admViewerMeta").textContent = [
+    plain(data.age) && `Age ${plain(data.age)}`, plain(data.city), plain(data.phone), plain(data.email),
+    `Registered ${shortDate(data.registrationCreatedAt)}`, `Report saved ${shortDate(data.updatedAt ?? data.createdAt)}`,
+    `Registration ${registrationId}`,
+  ].filter(Boolean).join(" · ");
+  pdf.disabled = false;
+}
+
+function closeReportViewer() {
+  const viewer = document.getElementById("admReportViewer");
+  if (!viewer) return;
+  viewer.classList.add("hidden");
+  delete viewer.dataset.registration;
+  document.getElementById("admViewerBody").replaceChildren();
+  _viewerReport = null;
+}
+
+// The same PDF the student can download, made on this computer from the saved report.
+function downloadViewerReport() {
+  const status = document.getElementById("admViewerStatus");
+  if (!_viewerReport) return;
+  try {
+    const bytes = interviewEngine.createReportPdf(_viewerReport);
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    const link = el("a", "");
+    link.href = url;
+    link.download = interviewEngine.PDF_FILENAME;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    status.textContent = "PDF ready.";
+  } catch (err) {
+    console.error("Admin PDF failed:", err?.message ?? "unknown");
+    status.textContent = "The PDF could not be made from this report.";
+  }
+}
+
 function renderAdminDashboard() {
   if (!_adminUid || fbAuth.currentUser?.uid !== _adminUid) { closeAdminDashboard(); return; }
   listenAccessSetting();
   listenPendingRequests();
   listenSessionHistory();
   listenCompletedSessions();
+  listenStudentReports();
 }
 
 function listenCompletedSessions() {

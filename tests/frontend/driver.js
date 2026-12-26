@@ -435,6 +435,8 @@ async function run() {
     // The report is built once the career outlook is ready (here, the local text: the test student uses no server).
     const reportReady = () => until(() => careerReport && visible("reportActions"), "report ready");
     await reportReady();
+    globalThis.sampleReport = JSON.parse(JSON.stringify(careerReport)); // for the admin report tests
+    check(!networkLog.some((u) => u.includes("/api/report")), "the local test student's report must never be sent");
     // Text of the report in reading order, one entry per element that holds text itself. Icons are decoration.
     const shownText = () => [...$("reportBody").querySelectorAll("*")].filter((n) => !n.children.length && n.textContent && !n.closest("[aria-hidden]")).map((n) => n.textContent);
     const expected = () => interviewEngine.reportText(careerReport);
@@ -603,8 +605,8 @@ async function run() {
     $("btnVerifyOTP").click();
     await wait(20);
     check(!$("waitingScreen").classList.contains("hidden"), "waiting screen not shown");
-    // First time on this phone: the earlier registrations are listed (none), and a new one is made.
-    check(/^sendOTP,list sessionRequests uid==u1,get settings\/access,get registrationCounts\/u1,set registrationCounts\/u1,set sessionRequests\/[A-Za-z0-9]{20}$/.test(ops.join()), `request flow: ${ops}`);
+    // A new registration every time: earlier registrations are never looked up.
+    check(/^sendOTP,get settings\/access,get registrationCounts\/u1,set registrationCounts\/u1,set sessionRequests\/[A-Za-z0-9]{20}$/.test(ops.join()), `request flow: ${ops}`);
     check(written.at(-1)[1].registrationId === S.registrationId && written.at(-1)[0] === `sessionRequests/${S.registrationId}`, "registration ID stored");
     check(!("autoAdmitted" in written.at(-1)[1]) && written.at(-1)[1].status === "pending", "allow-all off: the student waits");
     check($("waitDetails").textContent.includes(PAYLOADS.img) && $("waitDetails").textContent.includes(PAYLOADS.breakout), "waiting details");
@@ -666,78 +668,74 @@ async function run() {
     $("waitingScreen").classList.add("hidden");
   });
 
-  // Two students share one phone, so one Firebase account (u1). Asha registered earlier.
+  // Two students share one phone, so one Firebase account (u1). Asha registered earlier, was
+  // approved and had been admitted automatically.
   const ASHA_ID = "AshaRegistration0001";
-  const asha = () => ({ id: ASHA_ID, data: { ...request("Asha", "approved"), uid: "u1", registrationId: ASHA_ID, city: "Pune" } });
-  const typedAs = (name) => Object.assign(S, { name, age: "15", phone: "9999999999", email: "ravi@example.invalid", city: "Nashik", registrationId: null });
+  const asha = () => ({ id: ASHA_ID, data: { ...request("Asha", "approved"), uid: "u1", registrationId: ASHA_ID, city: "Pune", autoAdmitted: true } });
+  const typedAs = (name) => Object.assign(S, { name, age: "15", phone: "9999999999", email: `${name.toLowerCase()}@example.invalid`, city: "Nashik", registrationId: null });
   const sentRegistration = async () => (await authHeaders())["X-Registration-Id"];
 
-  await record("shared phone: a new student is asked who is joining and never enters the earlier registration", async () => {
-    for (const id of ["waitingScreen", "registrationScreen"]) $(id).classList.add("hidden");
-    docs.sessionRequests = [asha()]; docs.registrationCounts = [{ id: "u1", data: { count: 1 } }];
-    ops.length = 0; written.length = 0;
-    typedAs("Ravi");
-    await afterPhoneVerified("u1");
-    check(!$("registrationScreen").classList.contains("hidden") && $("waitingScreen").classList.contains("hidden"), "must ask, not enter");
-    check(S.name === "Ravi" && S.city === "Nashik" && S.registrationId === null, `typed details replaced: ${S.name}`);
-    check(!ops.some((o) => o.startsWith("set ") || o.startsWith("update ")), `nothing written before choosing: ${ops}`);
-    check($("regNewDetails").textContent.includes("Ravi") && $("regExisting").textContent.includes("Asha") && $("regExisting").textContent.includes("Approved"), "both choices shown");
-    check(await sentRegistration() === undefined, "no registration sent before choosing");
-    // He chooses "Register as a new student".
-    $("btnNewRegistration").click();
-    await wait(20);
-    check(!$("waitingScreen").classList.contains("hidden") && $("registrationScreen").classList.contains("hidden"), "new student waits");
-    check(/^[A-Za-z0-9]{20}$/.test(S.registrationId) && S.registrationId !== ASHA_ID, `new ID: ${S.registrationId}`);
-    const [path, saved] = written.find(([p]) => p.startsWith("sessionRequests/"));
-    check(path === `sessionRequests/${S.registrationId}` && saved.name === "Ravi" && saved.uid === "u1" && saved.status === "pending", `saved: ${JSON.stringify(saved)}`);
-    check(docs.sessionRequests.find((d) => d.id === ASHA_ID).data.name === "Asha", "Asha's registration untouched");
-    check(written.some(([p, d]) => p === "registrationCounts/u1" && d.count === 2), "counter step");
-    check(await sentRegistration() === S.registrationId, "server is told Ravi's registration");
-    check($("waitDetails").textContent.includes("Ravi") && !$("waitDetails").textContent.includes("Asha"), "waiting shows Ravi");
-  });
-
-  await record("shared phone: a returning student continues their own registration only by choosing it", async () => {
-    for (const id of ["waitingScreen", "registrationScreen"]) $(id).classList.add("hidden");
-    docs.sessionRequests = [asha()];
-    ops.length = 0; written.length = 0;
-    typedAs("whatever was typed");
-    await afterPhoneVerified("u1");
-    const go = [...$("regExisting").querySelectorAll("button")];
-    check(go.length === 1, `one choice: ${go.length}`);
-    go[0].click();
-    await wait(20);
-    check(S.name === "Asha" && S.city === "Pune" && S.registrationId === ASHA_ID, `continued: ${S.name} ${S.registrationId}`);
-    check(!$("waitingScreen").classList.contains("hidden") && $("registrationScreen").classList.contains("hidden"), "waiting on Asha's decision");
-    check(written.length === 0, `continuing writes nothing: ${JSON.stringify(written)}`);
-    check(await sentRegistration() === ASHA_ID, "server is told Asha's registration");
-    // Back on the choice screen signs the phone out and forgets the choice.
+  await record("every OTP verification makes a new registration; earlier ones are never shown or reused", async () => {
     $("waitingScreen").classList.add("hidden");
-    await afterPhoneVerified("u1");
-    ops.length = 0;
-    $("btnRegBack").click();
-    await wait(20);
-    check(ops.includes("signOut") && S.registrationId === null && $("registrationScreen").classList.contains("hidden"), `back: ${ops}`);
-  });
-
-  await record("registrations that cannot be listed: a new one is made, never an earlier one guessed", async () => {
-    for (const id of ["waitingScreen", "registrationScreen"]) $(id).classList.add("hidden");
-    docs.sessionRequests = [asha()]; written.length = 0;
-    globalThis.listError = Object.assign(new Error("offline"), { code: "unavailable" });
-    typedAs("Ravi");
-    await afterPhoneVerified("u1");
-    globalThis.listError = null;
-    check(S.name === "Ravi" && S.registrationId !== ASHA_ID && /^[A-Za-z0-9]{20}$/.test(S.registrationId), `guessed: ${S.registrationId}`);
-    check(docs.sessionRequests.find((d) => d.id === ASHA_ID).data.name === "Asha", "Asha untouched");
+    docs.sessionRequests = [asha()]; docs.registrationCounts = [{ id: "u1", data: { count: 1 } }]; docs.settings = [];
+    check(!document.getElementById("registrationScreen") && !document.body.textContent.includes("Who is using CuriousAI") && !document.body.textContent.includes("earlier registration"), "the old picker is gone");
+    const ids = [];
+    for (const name of ["Ravi", "Meera"]) {
+      ops.length = 0; written.length = 0;
+      typedAs(name);
+      fbConfirmationResult = { confirm: async () => ({ user: { uid: "u1" } }) };
+      $("otpInput").value = "123456";
+      await verifyOTP();
+      ids.push(S.registrationId);
+      check(!ops.some((o) => o.startsWith("list ")), `earlier registrations looked up: ${ops}`);
+      check(/^[A-Za-z0-9]{20}$/.test(S.registrationId) && S.registrationId !== ASHA_ID, `new ID: ${S.registrationId}`);
+      const [path, saved] = written.find(([p]) => p.startsWith("sessionRequests/"));
+      check(path === `sessionRequests/${S.registrationId}` && saved.uid === "u1" && saved.name === name && saved.city === "Nashik", `saved: ${JSON.stringify(saved)}`);
+      check(saved.status === "pending" && !("autoAdmitted" in saved), `Asha's approval or admission copied: ${JSON.stringify(saved)}`);
+      check(S.name === name && $("waitDetails").textContent.includes(name) && !$("waitDetails").textContent.includes("Asha"), "waiting shows the new student");
+      check(await sentRegistration() === S.registrationId, "the server is told the new registration");
+      $("waitingScreen").classList.add("hidden");
+    }
+    check(ids[0] !== ids[1], "two verifications, two registrations");
+    check(JSON.stringify(docs.sessionRequests.find((d) => d.id === ASHA_ID).data) === JSON.stringify(asha().data), "Asha's registration untouched");
+    check(docs.registrationCounts.find((d) => d.id === "u1").data.count === 3, "one counter step per registration");
     docs.sessionRequests = []; docs.registrationCounts = [];
-    $("waitingScreen").classList.add("hidden");
   });
 
-  await surface("registration choice", (v) => {
-    S.name = S.city = S.age = v;
-    showRegistrationChoice("u1", [{ id: ASHA_ID, ...request(v, "pending"), uid: "u1" }]);
-    return $("registrationScreen");
-  }, { times: 5 }); // name, age and city of the new student; name and city of the earlier one
-  $("registrationScreen").classList.add("hidden");
+  await record("report saving: off until the wording is approved; when on, each registration's own report is sent", async () => {
+    const realFetch = globalThis.fetch;
+    const sent = [];
+    let reply = { ok: true, status: 200 };
+    globalThis.fetch = async (url, options) => { sent.push({ url, registration: options.headers["X-Registration-Id"], auth: options.headers.Authorization, body: JSON.parse(options.body) }); return reply; };
+    const before = { isTestStudent: S.isTestStudent, registrationId: S.registrationId };
+    try {
+      S.isTestStudent = false;
+      S.registrationId = "AshaRegistration0001";
+      await saveReport(sampleReport);
+      check(sent.length === 0, "sent while switched off");
+      REPORT_SAVING.enabled = true;
+      await saveReport(sampleReport);
+      S.registrationId = "RaviRegistration0002";
+      await saveReport({ ...sampleReport, title: "Ravi" });
+      check(sent.length === 2 && sent.every((x) => x.url === "/api/report"), `sent: ${sent.length}`);
+      check(sent[0].registration === "AshaRegistration0001" && sent[1].registration === "RaviRegistration0002", "each save names its own registration");
+      check(JSON.stringify(sent[0].body) === JSON.stringify({ report: sampleReport }) && sent[1].body.report.title === "Ravi", "the report itself, and nothing else");
+      check(!JSON.stringify(sent).includes("@example.invalid"), "no student details sent with the report");
+      // Refused by the server (for example not approved): not retried.
+      reply = { ok: false, status: 403 };
+      sent.length = 0;
+      check(await saveReport(sampleReport) === false && sent.length === 1, "a refusal is not retried");
+      // The local test student, or no registration: nothing is sent.
+      sent.length = 0;
+      S.isTestStudent = true; await saveReport(sampleReport);
+      S.isTestStudent = false; S.registrationId = null; await saveReport(sampleReport);
+      check(sent.length === 0, "sent without a registration");
+    } finally {
+      REPORT_SAVING.enabled = false;
+      Object.assign(S, before);
+      globalThis.fetch = realFetch;
+    }
+  });
 
   await surface("waiting screen", (v) => { S.name = S.phone = S.city = v; showWaitingScreen("u1"); return $("waitDetails"); }, { times: 3 });
   $("waitingScreen").classList.add("hidden");
@@ -1053,6 +1051,102 @@ async function run() {
     check($("dsStudentName").textContent === `${v} · ${v}`, "report heading");
     return $("dashContent");
   }, { times: 15 });
+  // ---- Student Reports: one row per registration, opened by registration ID ----
+  const onDay = (day) => ({ toDate: () => new Date(2026, 11, day), toMillis: () => new Date(2026, 11, day).getTime() });
+  const RAVI_ID = "RaviRegistration0002";
+  const withDirection = (direction, streamId) => {
+    const r = JSON.parse(JSON.stringify(sampleReport));
+    const verdict = r.pages[0].sections.find((x) => x.kind === "verdict");
+    Object.assign(verdict, { direction, stream: streamId });
+    return r;
+  };
+  const storedReport = (id, name, direction, streamId, extra = {}) => ({ id, data: {
+    registrationId: id, uid: "u1", name, age: "15", city: "Pune", phone: "+919999999999", email: "x@example.invalid",
+    registrationCreatedAt: onDay(1), stream: direction, streamId, confidence: "medium", careers: [], reportVersion: 1,
+    report: JSON.stringify(withDirection(direction, streamId)), createdAt: onDay(3), updatedAt: onDay(4), saveCount: 1, ...extra } });
+  const showReports = (registrations, reports) => {
+    docs.sessionRequests = registrations; docs.studentReports = reports;
+    listenPendingRequests(); listenSessionHistory(); listenStudentReports();
+    return [...$("admReportsBody").querySelectorAll("tr")];
+  };
+  const openRow = async (id) => {
+    document.querySelector(`#admReportsBody tr[data-registration="${id}"]`).click();
+    await until(() => !visible("admReportViewer") || $("admViewerStatus").textContent || $("admViewerBody").querySelector(".report-sheet"), "viewer");
+  };
+
+  await record("admin: student reports list both students on one phone, and opens the right report for each", async () => {
+    const rows = showReports(
+      [{ id: ASHA_ID, data: { ...request("Asha", "approved"), uid: "u1", registrationId: ASHA_ID, age: "15", city: "Pune", phone: "9999999999", createdAt: onDay(1) } },
+       { id: RAVI_ID, data: { ...request("Ravi", "pending"), uid: "u1", registrationId: RAVI_ID, age: "16", city: "Nashik", phone: "9999999999", autoAdmitted: true, createdAt: onDay(2) } },
+       { id: "NoReportRegistratn03", data: { ...request("Meera", "pending"), uid: "u1", registrationId: "NoReportRegistratn03", phone: "9999999999", createdAt: onDay(5) } }],
+      [storedReport(ASHA_ID, "Asha", "Science (PCM)", "PCM"), storedReport(RAVI_ID, "Ravi", "Commerce", "COMMERCE")]);
+    check(rows.length === 3, `rows: ${rows.length}`);
+    const row = (id) => [...document.querySelector(`#admReportsBody tr[data-registration="${id}"]`).children].map((c) => c.textContent);
+    check(row(ASHA_ID).join("|") === "Asha|15|Pune|1 Dec 2026|+919999999999|Approved|Science (PCM)|Saved|4 Dec 2026", `Asha row: ${row(ASHA_ID)}`);
+    check(row(RAVI_ID)[5] === "Admitted automatically" && row(RAVI_ID)[6] === "Commerce", `Ravi row: ${row(RAVI_ID)}`);
+    check(row("NoReportRegistratn03")[7] === "Not completed" && !document.querySelector('tr[data-registration="NoReportRegistratn03"]').classList.contains("has-report"), "no report yet");
+    check(rows[0].dataset.registration === "NoReportRegistratn03", "newest registration first");
+    for (const [id, name, direction] of [[ASHA_ID, "Asha", "Science (PCM)"], [RAVI_ID, "Ravi", "Commerce"]]) {
+      ops.length = 0;
+      await openRow(id);
+      check(ops.includes(`get studentReports/${id}`), `read by registration ID: ${ops}`);
+      check($("admViewerName").textContent === name && $("admViewerMeta").textContent.includes(id), `viewer heading: ${$("admViewerName").textContent}`);
+      const body = $("admViewerBody");
+      check(body.querySelectorAll(".report-sheet").length === 2 && body.querySelectorAll("figure.chart").length === 3 && body.querySelectorAll(".report-outlook-card").length === 5, "the full two-page report, with its charts and five careers");
+      check(body.querySelector(".verdict-direction").textContent === direction, `the right report: ${body.querySelector(".verdict-direction").textContent}`);
+      check(!$("admViewerPdf").disabled, "PDF available");
+      $("admViewerClose").click();
+      check(!visible("admReportViewer") && !$("admViewerBody").children.length, "closed");
+    }
+    // Same text as the student sees: the same drawing code, from the same saved report.
+    await openRow(ASHA_ID);
+    const fresh = el("div", ""); fresh.append(...reportNodes(withDirection("Science (PCM)", "PCM")));
+    check($("admViewerBody").textContent === fresh.textContent, "viewer differs from the student's report");
+    $("admViewerClose").click();
+  });
+
+  await record("admin: student report search and filters", async () => {
+    const count = () => $("admReportsBody").querySelectorAll("tr").length;
+    const set = (id, value) => { $(id).value = value; $(id).dispatchEvent(new Event(id === "admReportSearch" ? "input" : "change")); };
+    set("admReportStream", "science"); check(count() === 1, `science: ${count()}`);
+    set("admReportStream", "commerce"); check(count() === 1, "commerce");
+    set("admReportStream", "arts"); check(count() === 0 && $("admReportsEmpty").textContent === "No students match these filters", "arts");
+    set("admReportStream", "all");
+    set("admReportState", "none"); check(count() === 1, "no report yet");
+    set("admReportState", "saved"); check(count() === 2, "saved");
+    set("admReportState", "all");
+    set("admRegState", "admitted"); check(count() === 1, "admitted");
+    set("admRegState", "all");
+    set("admReportSearch", "nashik"); check(count() === 1, "search city");
+    set("admReportSearch", "9999"); check(count() === 3, "search phone");
+    set("admReportSearch", "");
+  });
+
+  await record("admin: a report that does not match its registration, or cannot be read, is not shown", async () => {
+    showReports([], [storedReport(ASHA_ID, "Asha", "Science (PCM)", "PCM", { registrationId: RAVI_ID }), storedReport(RAVI_ID, "Ravi", "Commerce", "COMMERCE", { report: "{not json" })]);
+    await openRow(ASHA_ID);
+    check(!$("admViewerBody").children.length && $("admViewerStatus").textContent.includes("does not match"), `mismatch: ${$("admViewerStatus").textContent}`);
+    await openRow(RAVI_ID);
+    check(!$("admViewerBody").children.length && $("admViewerStatus").textContent.includes("cannot show") && $("admViewerPdf").disabled, "unreadable");
+    $("admViewerClose").click();
+    check([...$("admReportsBody").querySelectorAll("td:nth-child(6)")].every((c) => c.textContent === "Record deleted"), "report without a registration");
+    docs.studentReports = []; docs.sessionRequests = [];
+  });
+
+  await surface("admin: student report row", (v) => {
+    docs.sessionRequests = [];
+    docs.studentReports = [{ id: "HostileRegistration1", data: { registrationId: "HostileRegistration1", name: v, age: v, city: v, phone: v, stream: v, streamId: v, report: "{}" } }];
+    listenStudentReports();
+    return $("admReportsBody");
+  }, { times: 5 });
+  await surface("admin: student report viewer heading", async (v) => {
+    docs.studentReports = [{ id: "HostileRegistration1", data: { registrationId: "HostileRegistration1", name: v, age: v, city: v, phone: v, email: v, report: JSON.stringify(sampleReport) } }];
+    await openRegistrationReport("HostileRegistration1");
+    return $("admViewerName").parentNode;
+  }, { times: 5 });
+  closeReportViewer();
+  docs.studentReports = [];
+
   await record("admin: malformed stored report still opens and back button works", async () => {
     openStudentReport({ name: { a: 1 }, ranked: "x", pool: [null], scores: null, reportData: { strengthsIdentified: "x", detailedGuidance: 5, interestProfile: {} } });
     $("btnBackAdmin").click(); await wait(10);
