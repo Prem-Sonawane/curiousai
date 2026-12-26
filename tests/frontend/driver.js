@@ -155,7 +155,7 @@ async function run() {
   await record("interview: full test-student flow in typed chat, with no suggested answers", async () => {
     await atQuestion("Q01");
     check(S.convMode === "chat" && visible("chatCompose") && !visible("chatMicZone"), "typed chat is not the default");
-    check($("convProgress").textContent === "Discovery conversation: 1 of about 13", "progress");
+    check($("convProgress").textContent === "Discovery conversation: 1 of about 15", "progress");
     check(conversationAdapter.name === "mock", "test mode must use the mock adapter");
     check(feedText().includes("Hi Test Student!") && feedText().includes("in your own words") && !feedText().includes('"Not sure yet"'), "greeting");
 
@@ -181,7 +181,10 @@ async function run() {
     await say("I admire Shah Rukh Khan", "FU-ASPIRE");
     check(feedText().includes("What inspires you most about Shah Rukh Khan, and would you like to do similar work one day?"), "aspiration follow-up");
     await say("How he built a business, but I want a different path", "Q07");
-    await say("Making things with my hands, in my own way", "Q08");
+    check(feedText().includes("Imagine yourself at about 25"), "future self question");
+    // A thin picture of the future gets one follow-up about responsibility and impact.
+    await say("Making things with my hands, in my own way", "DS-FUTURE");
+    await say("I would run my own design studio and make clothes that help people feel confident", "Q08");
     await say("Creating something new and making my own decisions", "Q09");
 
     await say("I want to die"); await wait(20);
@@ -192,9 +195,24 @@ async function run() {
     await until(() => interview.current().id !== "Q09" && !interviewBusy, "after Q09");
     noSuggestedAnswers(interview.current().id);
     if (interview.current().id === "FU-REASON") await say("I enjoy the work itself");
+    // Stream plans and Class 11 subjects: asked in the engine's own words, with the usual subjects shown.
+    await atQuestion("Q13");
+    check(feedText().includes("Have you already thought about which stream you would like to choose after Class 10?"), "stream question");
+    await say("Arts, because I love design and art", "Q14");
+    const panel = document.querySelector("#chatFeed .combo-panel");
+    check(panel && panel.querySelectorAll(".combo").length === 4 && panel.textContent.includes("Accountancy") && panel.textContent.includes("Psychology")
+      && !panel.querySelector("button, [data-option], input"), "subject combinations panel");
+    await say("I would enjoy fine arts and psychology. Maths is hard because of exams.", null);
     await atQuestion("Q10-CRE");
     check(feedText().includes("what part of it do you enjoy most"), "open probe question");
-    await say("How it looks", "Q11");
+    await say("How it looks", null);
+    await until(() => !interviewBusy && interview.current()?.id !== "Q10-CRE", "after the probe");
+    if (interview.current().id === "DS-EXPERIMENT") {
+      check(feedText().includes("Let us try a quick activity"), "experiment wording");
+      await say("I would redesign the timetable so each class has a colour and a small icon", "DS-REFLECT");
+      await say("It was fun, I would do this again often", null);
+    }
+    await atQuestion("Q11");
     await say("Not banking", null);
     await until(() => $("btnInterviewContinue"), "summary");
     check(!$("chatOptions").querySelector("[data-option]"), "answer options at the summary");
@@ -205,6 +223,11 @@ async function run() {
     check(!/PCM|PCB|stream|you should/i.test(summary), "summary recommends something");
     check($("sec-aptitude").classList.contains("hidden-section"), "aptitude opened before the student continued");
     check(S.careerProfile.interests.visual_design.value === 1 && S.ruledOut.clusterIds.join() === "finance", "profile not handed over");
+    const found = S.careerProfile.discovery;
+    check(found.stream.want.join() === "ARTS" && found.stream.reasons.includes("own_interest"), `stream plans: ${JSON.stringify(found.stream)}`);
+    check(found.subjects.psychology?.views.includes("like") && found.subjects.maths?.reasons.includes("exam_pressure"), `subjects: ${JSON.stringify(found.subjects)}`);
+    check(found.future.independence === "own" && found.future.impact.includes("help_people"), `future self: ${JSON.stringify(found.future)}`);
+    check(!JSON.stringify(S.careerProfile.evidence).includes("Q13") && !JSON.stringify(S.careerProfile.evidence).includes("Q14"), "discovery answers became scoring evidence");
     // Changing the answer about inspiration replaces it and leaves everything else alone.
     const scored = JSON.stringify(S.careerProfile.evidence);
     $("btnChangeInspiration").click(); await atQuestion("Q12");
@@ -258,46 +281,54 @@ async function run() {
     $("aptNext").click(); $("aptPrev").click(); // ignored after finishing
     check(visible("aptFeedback"), "activity reopened");
 
-    // ---- Career cards and ranking ----
+    // ---- Career library and top five ----
     $("btnExplore").click();
     const cards = () => [...document.querySelectorAll(".explore-card")];
     const ranked = () => [...document.querySelectorAll("#rankList .rank-row:not(.rank-row--empty) .rank-title")].map((n) => n.textContent);
     const titles = cards().map((c) => c.querySelector("h3").textContent);
     const add = (i) => cards()[i].querySelector(".explore-pick").click();
     const press = (row, action) => document.querySelectorAll("#rankList .rank-row")[row].querySelector(`[data-action="${action}"]`).click();
-    check(!$("sec-professions").classList.contains("hidden-section") && titles.length === 6 && new Set(titles).size === 6, `cards: ${titles}`);
-    check(titles.some((t) => /designer|artist/i.test(t)), "a design student should see design careers");
-    check(titles.includes("Chef"), `the profession the student named is missing: ${titles}`);
+    const shelves = [...document.querySelectorAll(".explore-shelf")];
+    check(!$("sec-professions").classList.contains("hidden-section") && titles.length === 20 && new Set(titles).size === 20, `cards: ${titles}`);
+    check(shelves.map((n) => n.querySelector(".shelf-title").textContent).join("|") === "Science (PCM)|Science (PCB)|Commerce|Arts / Humanities"
+      && shelves.every((n) => n.querySelectorAll(".explore-card").length === 5), "four shelves of five");
+    check(!visible("btnMoreCareers"), "the 20 cards need no 'show more'");
     for (const c of cards()) {
       const words = c.querySelector(".explore-summary").textContent.split(/\s+/).length;
-      check(words >= 12 && words <= 18, `${words} words: ${c.textContent}`);
+      check(words >= 10 && words <= 30, `${words} words: ${c.textContent}`);
       check(c.querySelectorAll("h3").length === 1 && c.querySelectorAll(".explore-reason").length === 1 && c.querySelector(".explore-area").textContent
         && c.querySelector(".explore-open").textContent === "Explore Career" && !c.querySelector("ul, ol, h4"), `card content: ${c.textContent}`);
-      check(!/Skills|Class 10|Class 11/i.test(c.textContent), `card is too detailed: ${c.textContent}`);
-      check(!/PCM|PCB|stream|perfect|\d ?%|I love drawing/i.test(c.textContent), `card text: ${c.textContent}`);
+      // The card is neutral, so it never steers which careers the student picks.
+      check(!/PCM|PCB|stream|perfect|match|\d ?%|I love drawing/i.test(c.textContent), `card text: ${c.textContent}`);
     }
-    check(!$("btnRankContinue").disabled && $("btnRankReset").disabled && $("rankCount").textContent.startsWith("Optional"), "choosing should be optional");
+    check($("btnRankContinue").disabled && $("btnRankContinue").textContent === "Choose 5 more to see your report" && $("btnRankReset").disabled
+      && $("rankCount").textContent.startsWith("Explore freely"), "five are needed before the report");
 
     // ---- The detailed view ----
     const dialog = $("careerDialog");
-    const chef = cards().find((c) => c.querySelector("h3").textContent === "Chef");
+    const designer = cards().find((c) => c.querySelector("h3").textContent.startsWith("Designer"));
     check(!dialog.open, "detailed view open by itself");
-    chef.querySelector(".explore-open").focus(); chef.querySelector(".explore-open").click();
-    check(dialog.open && $("careerDialogTitle").textContent === "Chef" && document.activeElement === $("careerDialogTitle"), "detailed view did not open");
-    check([...dialog.querySelectorAll("h4")].map((n) => n.textContent).filter((t) => !t.startsWith("Why")).join("|")
-      === "What people in this career do|Skills involved|School subjects that connect|How people often get there|Where people work|What you could do now", "detail sections");
-    check([...dialog.querySelectorAll("ul, ol")].every((l) => l.children.length >= 1) && dialog.textContent.includes("imagined yourself in this profession"), "detail content");
-    check(!/PCM|PCB|stream|perfect|\d ?%/i.test(dialog.textContent), "detail text");
+    designer.querySelector(".explore-open").focus(); designer.querySelector(".explore-open").click();
+    check(dialog.open && $("careerDialogTitle").textContent.startsWith("Designer") && document.activeElement === $("careerDialogTitle"), "detailed view did not open");
+    check([...dialog.querySelectorAll("h4")].map((n) => n.textContent.replace(/:.*/, "")).join("|")
+      === "What people in this career do|How this connects with your answers|Main tasks|Skills involved|Class 12 subjects that connect|Degree pathways|Which streams can lead here", "detail sections");
+    check([...dialog.querySelectorAll("ul, ol")].every((l) => l.children.length >= 1) && dialog.textContent.includes("B.Des (design)")
+      && dialog.textContent.includes("Arts / Humanities: Open with this stream") && dialog.textContent.includes("Connects well with your answers"), `detail content: ${dialog.textContent}`);
+    const doctor = cards().find((c) => c.querySelector("h3").textContent === "Doctor");
+    doctor.querySelector(".explore-open").click();
+    check(dialog.textContent.includes("Commerce: Not open with this stream (needs Physics, Chemistry, Biology)"), `eligibility is shown honestly: ${dialog.textContent}`);
+    dialog.querySelector(".detail-close").click(); await wait(20);
+    designer.querySelector(".explore-open").click();
 
     // ---- Saving ----
     const frozen = JSON.stringify([S.careerProfile, S.ruledOut]);
     dialog.querySelector(".explore-save").click();
     const savedNames = () => [...document.querySelectorAll("#savedList button")].map((n) => n.textContent).join();
-    check(savedNames() === "Chef" && chef.querySelector(".explore-save").getAttribute("aria-pressed") === "true" && S.savedCareerIds.join() === "chef", "save from the detailed view");
+    check(savedNames().startsWith("Designer") && designer.querySelector(".explore-save").getAttribute("aria-pressed") === "true" && S.savedCareerIds.join() === "designer", "save from the detailed view");
     dialog.querySelector(".detail-close").click(); await wait(20);
-    check(!dialog.open && document.activeElement === chef.querySelector(".explore-open"), "close, and return to the card");
-    cards()[0].querySelector(".explore-save").click(); chef.querySelector(".explore-save").click();
-    check(!savedNames().includes("Chef") && S.savedCareerIds.length === 1 && visible("savedList") && !visible("savedEmpty"), "unsave");
+    check(!dialog.open && document.activeElement === designer.querySelector(".explore-open"), "close, and return to the card");
+    cards()[0].querySelector(".explore-save").click(); designer.querySelector(".explore-save").click();
+    check(!savedNames().includes("Designer") && S.savedCareerIds.length === 1 && visible("savedList") && !visible("savedEmpty"), "unsave");
     check(JSON.stringify([S.careerProfile, S.ruledOut]) === frozen && ranked().length === 0, "saving changed the profile or the ranking");
     document.querySelector("#savedList button").click();
     check(dialog.open && $("careerDialogTitle").textContent === titles[0], "open a saved career");
@@ -316,8 +347,12 @@ async function run() {
     document.documentElement.dataset.theme = theme;
     check(looks[0].back !== looks[1].back && looks.every((l) => l.card >= 7 && l.button >= 7), `themes: ${JSON.stringify(looks)}`);
     await checkSmallScreen();
+
+    // ---- Choosing the top five ----
     [0, 1, 2, 3].forEach(add);
-    check(!$("btnRankContinue").disabled && $("rankCount").textContent === "4 of up to 5 chosen", "count of chosen careers");
+    check($("btnRankContinue").disabled && $("rankCount").textContent === "4 of 5 chosen" && $("btnRankContinue").textContent === "Choose 1 more to see your report", "count of chosen careers");
+    $("btnRankContinue").click();
+    check(!$("sec-report").classList.contains("visible-section"), "a report with fewer than five");
     add(4);
     check(!$("btnRankContinue").disabled && ranked().join() === titles.slice(0, 5).join(), "five chosen");
     add(5);
@@ -330,19 +365,13 @@ async function run() {
     check(cards()[4].querySelector(".explore-pick").getAttribute("aria-pressed") === "false" && cards()[0].classList.contains("selected"), "card state");
     $("btnRankReset").click();
     check(ranked().length === 0 && !document.querySelector(".explore-card.selected"), "reset");
-    $("btnMoreCareers").click(); // two more, only when asked
-    titles.push(...cards().slice(6).map((c) => c.querySelector("h3").textContent));
-    check(new Set(titles).size === 8 && !visible("btnMoreCareers") && document.activeElement === cards()[6].querySelector(".explore-open"), `more: ${titles}`);
-    // ---- A report without choosing or ranking anything ----
-    $("btnRankContinue").click();
-    check($("sec-report").classList.contains("visible-section") && S.rankedCareerIds.length === 0 && careerReport.pages[1].careers.cards.length === 6
-      && $("exploreDone").textContent.includes("did not choose any careers") && !$("reportBody").querySelector(".report-choices"), "report without a ranking");
-    $("exploreDone").querySelector("button").click();
-    [7, 6, 5, 4, 3].forEach(add);
+    // Careers from all four shelves, in the student's own order.
+    const picks = [19, 15, 18, 10, 0];
+    picks.forEach(add);
     $("btnRankContinue").click();
     const done = $("exploreDone").textContent;
     check(visible("exploreDone") && !visible("exploreChoose") && done.includes("Your report is below"), "completion screen");
-    check([...$("exploreDone").querySelectorAll("li")].map((n) => n.textContent).join() === [7, 6, 5, 4, 3].map((i) => titles[i]).join(), "ranked order on completion");
+    check([...$("exploreDone").querySelectorAll("li")].map((n) => n.textContent).join() === picks.map((i) => titles[i]).join(), "ranked order on completion");
     check(S.rankedCareerIds.length === 5 && !visible("dashboard"), "old report started");
 
     // ---- Report and PDF ----
@@ -352,30 +381,33 @@ async function run() {
     const expected = () => interviewEngine.reportText(careerReport);
     const inReport = (selector) => [...$("reportBody").querySelectorAll(selector)];
     check(reportShown() && visible("reportActions"), "report not shown");
-    check(inReport(".report-sheet").length === 2, "two sheets");
-    check(inReport("h4").map((n) => n.textContent).join("|") === "Your recommended study direction|Aptitude performance|Interest Profile|Reasoning Profile|Study Direction Comparison|Your personal profile|Your aspirations|Your career discoveries|Your next steps", `report sections: ${inReport("h4").map((n) => n.textContent)}`);
-    // A design student: the verdict names Arts and Humanities.
-    check(inReport(".verdict-direction")[0].textContent === "Arts and Humanities" && /^(STRONGLY|MODERATELY) SUGGESTED$/.test(inReport(".verdict-badge")[0].textContent), "verdict");
+    check(inReport(".report-sheet").length === 3, "three sheets");
+    check(inReport("h4").map((n) => n.textContent).join("|") === ["1. Student overview", "2. Your recommended stream", "3. Why this stream?", "4. Subject combination",
+      "Your evidence at a glance", "Interest Profile", "Reasoning Profile", "Stream Comparison", "Aptitude performance", "5. Career cards",
+      "6. Career exploration insights", "7. Degree and eligibility roadmap", "8. Skills development", "9. Alternative possibilities", "10. Next steps"].join("|"), `report sections: ${inReport("h4").map((n) => n.textContent)}`);
+    // A design student: exactly one stream, Arts / Humanities, with its confidence.
+    check(inReport(".verdict-direction").length === 1 && inReport(".verdict-direction")[0].textContent === "Arts / Humanities" && /CONFIDENCE/.test(inReport(".verdict-badge")[0].textContent), "verdict");
     check(inReport("[data-reason]").length > 8 && inReport("[data-reason]").every((n) => /^[a-z]+(:|$)/.test(n.dataset.reason)), "reason IDs");
     check(shownText().join("|") === expected().join("|"), "the page and the report data differ");
 
     // Each drawing matches the report data.
-    const [first, second] = careerReport.pages;
+    const part = (id) => careerReport.pages.flatMap((p) => p.sections).find((x) => x.id === id);
     const blocks = inReport(".apt-row");
     check(blocks.length === 6, "six reasoning domains");
-    first.aptitude.rows.forEach((row, i) => {
+    part("aptitude").rows.forEach((row, i) => {
       const count = (kind) => blocks[i].querySelectorAll(`.apt-block--${kind}`).length;
       check(blocks[i].dataset.row === row.id && count("correct") === row.correct && count("wrong") === row.attempted - row.correct && count("open") === row.total - row.attempted, `${row.id}: blocks`);
     });
     check(blocks.find((n) => n.dataset.row === "verbal").textContent.includes("Not answered") && !blocks.find((n) => n.dataset.row === "verbal").querySelector(".apt-block--wrong"), "a skipped domain looks like a low one");
-    const [donut, radar, directions] = first.charts;
+    const [donut, radar, directions] = part("charts").charts;
     const values = (id, selector) => inReport(`[data-chart="${id}"] ${selector}`).map((n) => Number(n.dataset.value));
     check(values("interests", ".donut-segment").join() === donut.rows.map((r) => r.value).join() && donut.rows.length > 0, "donut values");
     check(values("reasoning", ".radar-dot").join() === radar.rows.filter((r) => r.value !== null).map((r) => r.value).join() && inReport(".radar-used").length === 2 && inReport(".radar-label").length === 6, "radar values");
     check(values("directions", "li").join() === directions.rows.map((r) => r.value).join() && inReport(".bar-fill--lead").length === 1, "direction values");
-    check(inReport(".report-career").length === 6 && inReport(".report-career h5").map((n) => n.textContent).join() === titles.slice(0, 6).join(), "the six careers");
-    check(inReport(".report-choices")[0].textContent.endsWith(`${[7, 6, 5, 4, 3].map((i) => titles[i]).join(", ")}.`), "chosen careers");
-    check(second.aspirations && inReport(".report-aspirations").length === 1, "aspirations");
+    const careersPart = part("careers");
+    check(inReport(".report-chosen-list strong").map((n) => n.textContent).join() === picks.map((i, n) => `${n + 1}. ${titles[i]}`).join(), "the student's own five, in order");
+    check(inReport(".report-career").length === careersPart.aligned.length && careersPart.aligned.length >= 1 && careersPart.aligned.length <= 5, "the engine's own careers");
+    check(careersPart.aligned.some((c) => c.title.startsWith("Designer")), `a design student's aligned careers: ${careersPart.aligned.map((c) => c.title)}`);
     const page = $("reportBody").textContent;
     check(!/Test Student|Test City|0000000000|example\.invalid|I love drawing|want to die|coaching|admission/i.test(page), "report shows something it must not");
 
@@ -408,7 +440,8 @@ async function run() {
     const pdfs = await Promise.all(files.map(async (f) => new Uint8Array(await f.blob.arrayBuffer())));
     check(files.length === 2 && files[0].name === "curious-minds-career-report.pdf" && files[0].href.startsWith("blob:") && files[0].blob.type === "application/pdf", "PDF file");
     check(pdfs[0].join() === pdfs[1].join(), "two downloads differ");
-    check(new TextDecoder("latin1").decode(pdfs[0]).match(/\/Type \/Page\b/g).length === 2, "the download is not two pages");
+    const sheets = new TextDecoder("latin1").decode(pdfs[0]).match(/\/Type \/Page\b/g).length;
+    check(sheets >= 3 && sheets <= interviewEngine.MAX_PAGES, `the download has ${sheets} pages`);
     const squash = (list) => list.join(" ").replace(/\s+/g, " ").trim();
     check(squash(pdfStrings(pdfs[0]).filter((t) => t !== "•" && !/^Page \d+ of \d+$/.test(t))).replace(/ · /g, " ") === squash(shownText()), "the PDF does not match the page");
     check(document.querySelectorAll("*").length === elementsBefore && $("reportStatus").textContent.includes("has not been sent anywhere"), "PDF leftovers or message");
@@ -422,7 +455,7 @@ async function run() {
     $("exploreDone").querySelector("button").click();
     check(visible("exploreChoose") && ranked().length === 5 && !reportShown(), "choices lost, or report still shown, when going back");
     press(0, "down"); $("btnRankContinue").click();
-    check(inReport(".report-choices")[0].textContent.includes(`order: ${titles[6]}, ${titles[7]}`), "report did not follow the new order");
+    check(inReport(".report-chosen-list strong").map((n) => n.textContent).slice(0, 2).join() === `1. ${titles[picks[1]]},2. ${titles[picks[0]]}`, "report did not follow the new order");
     const savedProfile = S.careerProfile;
     S.careerProfile = null; showReport();
     check($("reportBody").textContent.includes("could not prepare your report") && !visible("reportActions"), "missing data should show a message");
@@ -432,19 +465,21 @@ async function run() {
     changeChoices();
 
     // ---- When something goes wrong ----
-    const { buildExploration } = interviewEngine;
-    interviewEngine.buildExploration = () => { throw new Error("broken"); };
+    const { buildLibraryCards } = interviewEngine;
+    interviewEngine.buildLibraryCards = () => { throw new Error("broken"); };
     startExploration();
     check(visible("exploreProblem") && !visible("exploreChoose") && $("exploreProblem").textContent.includes("Your answers are still here"), "error message");
-    interviewEngine.buildExploration = buildExploration;
+    interviewEngine.buildLibraryCards = buildLibraryCards;
     $("exploreProblem").querySelector("button").click();
-    check(visible("exploreChoose") && cards().length === 6, "retry after an error");
+    check(visible("exploreChoose") && cards().length === 20, "retry after an error");
+    // Avoiding areas never hides a card: all 20 stay, and the detailed view says why one is set aside.
     const before = S.ruledOut;
-    S.ruledOut = { clusterIds: ["engineering", "tech_data", "natural_sci", "health", "design", "media", "business", "finance", "humanities", "law_policy"], careerIds: [], science: false };
+    S.ruledOut = { clusterIds: ["engineering", "tech_data", "natural_sci", "health", "design", "media", "business", "finance", "humanities", "law_policy"], careerIds: [], science: true };
     startExploration();
-    check($("exploreProblem").textContent.includes("not enough careers"), "too many areas avoided");
-    $("exploreProblem").querySelector("button").click();
-    check(visible("exploreChoose") && cards().length === 6, "including avoided areas again");
+    check(visible("exploreChoose") && cards().length === 20, "avoided areas hid cards");
+    cards().find((c) => c.querySelector("h3").textContent === "Doctor").querySelector(".explore-open").click();
+    check($("careerDialog").textContent.includes("Set aside for now"), "a set-aside career does not say so");
+    closeCareer();
     S.ruledOut = before;
     check(networkLog.length === 0, `network used in local test mode: ${networkLog}`);
     check(typeof globalThis.gemini === "undefined", "the Gemini function still exists");
@@ -623,33 +658,40 @@ async function run() {
 
   S.scores = { ...NUMBERS };
   await surface("career cards and ranking", (v) => {
-    const card = (n) => ({ id: `c${n}`, title: v, area: v, areaId: v, summary: v, reason: v, reasonsTitle: v, reasons: [v, v], description: v,
-      skills: [v], subjects: [v], pathway: [v], workplaces: [v], next: [v], note: v });
-    exploration = { mode: "x", intro: [], cards: [card(1), card(2)], more: [] };
+    const card = (n) => ({ id: `c${n}`, title: v, area: v, areaId: v, shelf: "ARTS", shelfLabel: v, summary: v, day: [v, v], tasks: [v], skills: [v], subjects: [v],
+      degrees: [{ id: "d", name: v, exams: [v], note: v }], routes: [v], streams: [{ stream: "ARTS", label: v, text: v, status: "open", missing: [] }],
+      match: { status: "aligned", label: v, reasons: [{ id: "r", text: v }], mismatches: [{ id: "m", text: v }] } });
+    library = { intro: [], shelves: [], cards: [card(1), card(2)] };
     ranking = interviewEngine.createRanking(["c1", "c2"]);
     saved = interviewEngine.createSaved(["c1", "c2"]);
-    $("exploreGrid").replaceChildren(...exploration.cards.map(careerCard));
+    $("exploreGrid").replaceChildren(...library.cards.map(careerCard));
     saveCareer("c1"); pickCareer("c1"); openCareer("c1");
     return $("sec-professions");
-  }, { times: 2 * 5 + 2 + 12 }); // five on each card; the ranked and saved lists; twelve in the detailed view
+  }, { times: 2 * 4 + 2 + 16 }); // four on each card; the ranked and saved lists; sixteen in the detailed view
   closeCareer();
 
   // ---- Report ----
   S.ranked = [0, 1]; S.pool = pool("x");
   await surface("report text", (v) => {
-    const groups = [{ label: v, items: [{ id: v, text: v }] }];
+    const items = [{ id: v, text: v }];
+    const groups = { kind: "groups", id: "g", title: v, intro: v, groups: [{ label: v, items }] };
     const row = { id: v, label: v, valueText: v, value: 0.5 };
     const chart = (kind) => ({ id: "x", kind, title: v, about: v, reading: v, rows: [row, { ...row, lead: true }, row] });
+    const career = { id: v, title: v, area: v, areaId: v, summary: v, statusLabel: v, reasons: items, mismatches: items, interests: [v], tasks: [v], degrees: [v], streams: v, subjects: [v], skills: [v] };
     const hostile = { brand: v, title: v, intro: v, disclaimer: v, pages: [
-      { title: v, verdict: { title: v, state: "strong", direction: v, badge: v, subjects: v, summary: v, meaning: v, reasonsTitle: v, reasons: [{ id: v, text: v }], also: { title: v, text: v } },
-        aptitude: { title: v, legend: [v, v, v], rows: [{ ...row, note: v, state: "read", correct: 1, attempted: 2, total: 4 }], note: v },
-        charts: [chart("donut"), chart("radar"), chart("bars")] },
-      { title: v, profile: { title: v, intro: v, groups }, aspirations: { title: v, note: v, groups },
-        careers: { title: v, intro: v, choices: v, cards: [{ id: v, title: v, area: v, areaId: v, summary: v, reason: v, note: v }] },
-        steps: { title: v, intro: v, items: [{ title: v, text: v }] } }] };
+      { title: v, sections: [groups,
+        { kind: "verdict", id: "verdict", title: v, confidence: "low", direction: v, badge: v, summary: v, meaning: v, preference: v,
+          reasonsTitle: v, reasons: items, cautionsTitle: v, cautions: items, limitationsTitle: v, limitations: items }] },
+      { title: v, sections: [
+        { kind: "charts", id: "charts", title: v, charts: [chart("donut"), chart("radar"), chart("bars")] },
+        { kind: "aptitude", id: "aptitude", title: v, legend: [v, v, v], rows: [{ ...row, note: v, state: "read", correct: 1, attempted: 2, total: 4 }], note: v },
+        { kind: "careers", id: "careers", title: v, chosenTitle: v, chosenIntro: v, chosen: [{ id: v, place: 1, title: v, areaId: v, statusLabel: v }],
+          alignedTitle: v, alignedIntro: v, aligned: [career], exploreTitle: v, explore: [{ id: v, title: v, statusLabel: v, text: v }] }] },
+      { title: v, sections: [{ kind: "steps", id: "steps", title: v, intro: v, items: [{ title: v, text: v }] }] }] };
     $("reportBody").replaceChildren(...reportNodes(hostile));
     return $("reportBody");
-  }, { times: 4 + 2 + 10 + (5 + 3) + (9 + 6 + 9) + 4 + 4 + (3 + 5) + 4 });
+    // Every field reportText() lists (86), less the three radar rows, which never show a value.
+  }, { times: 86 - 3 });
 
   // Older stored reports, which admins can still open.
   const showStored = (stream) => (v) => {

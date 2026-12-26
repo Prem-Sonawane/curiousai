@@ -108,6 +108,8 @@ export async function interpretAnswer(adapter, question, text, { timeoutMs = INT
 
 /** Always resolves to { acknowledgement, questionText, source, reason }. Never rejects. */
 export async function phraseQuestion(adapter, question, context, { timeoutMs = TIMEOUT_MS } = {}) {
+  // Questions that name streams, subjects or an activity are always shown exactly as written.
+  if (question.fixedWording) return { acknowledgement: localAcknowledgement(context), questionText: question.text, source: "engine", reason: null };
   const controller = new AbortController();
   let timer;
   try {

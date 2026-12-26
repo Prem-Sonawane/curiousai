@@ -231,7 +231,7 @@ test("the report names a listed public figure, but never anyone else", () => {
 
   const r = student(design, type("Shah Rukh Khan"), pick({ admire: ["creativity"], similar: ["no"] }));
   const data = { profile: { ...r.profile, aptitude: { status: "skipped", domains: {} } }, ruledOut: r.ruledOut };
-  const report = buildReport({ ...data, rankedIds: cardsOf(r).slice(0, 5).map((c) => c.careerId) });
+  const report = buildReport({ ...data, picks: ["designer", "journalist", "architect", "marketing_manager", "psychologist"] });
   assert.match(reportText(report).join("\n"), /Who inspires you\nShah Rukh Khan\nWhat you admire\nCreativity/);
   assert.match(JSON.stringify(report), /aspiration:creativity/);
   assert.doesNotMatch(JSON.stringify(report), /not sure about who/i);

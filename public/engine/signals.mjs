@@ -5,14 +5,14 @@
 // A trailing * matches any ending: "draw*" matches drawing and drawn.
 const INTEREST_WORDS = {
   making_fixing: ["fix*", "repair*", "build things", "building things", "building models", "carpentry", "craft*", "tools", "make things", "making things"],
-  computing: ["coding", "code", "program*", "scratch", "python", "computer", "computers", "website*", "robot*", "make games", "making games", "small games", "app", "apps", "hacking", "software", "ai"],
+  computing: ["coding", "code", "program*", "scratch", "python", "computer", "computers", "website*", "robot*", "make games", "making games", "small games", "app", "apps", "hacking", "software", "ai", "technology"],
   maths_puzzles: ["puzzle*", "chess", "sudoku", "maths problems", "number*", "logic", "गणित"],
   physical_science: ["experiment*", "physics", "chemistry", "chemical*", "space", "astronomy", "circuit*", "electronics", "rocket*"],
   living_world: ["animal*", "plant*", "garden*", "nature", "biology", "pet", "pets", "wildlife", "farming", "environment", "जानवर"],
   health_care: ["doctor*", "nurse*", "medicine", "medical", "first aid", "anatomy", "human body", "health", "hospital*", "bodies"],
-  visual_design: ["draw*", "sketch*", "paint*", "design*", "logo*", "fashion", "photo*", "editing", "edits", "animation", "चित्र*", "ड्राइंग"],
+  visual_design: ["draw*", "sketch*", "paint*", "design*", "logo", "logos", "logo design", "fashion", "photo*", "editing", "edits", "animation", "चित्र*", "ड्राइंग"],
   stories_media: ["story", "stories", "writing", "write", "poem*", "poetry", "acting", "drama", "theatre", "film*", "video editing", "vlog*", "singing", "music", "novel*", "कहानी*", "संगीत"],
-  people_society: ["psychology", "people", "listening to friends", "history", "culture*", "social work", "teaching"],
+  people_society: ["psychology", "people", "listening to friends", "history", "culture*", "social work", "teaching", "logon ki help", "logo ki help", "logon ki madad", "logo ki madad"],
   debate_fairness: ["debat*", "argu*", "law", "lawyer*", "politic*", "justice", "fair", "unfair", "news", "rights"],
   money_trade: ["business", "sell*", "shop", "money", "stock*", "trading", "marketing", "dukan"],
   organising_leading: ["organis*", "organiz*", "leading", "leader*", "captain", "event", "events", "planning"],
@@ -42,13 +42,16 @@ const MOTIVE_WORDS = {
 };
 
 // Words for areas of work, used only for jobs a student is curious about or wants to avoid.
+// Each area lists job titles and the names of the field itself ("design", "journalism"), but not
+// everyday words that say little about work ("news", "stories" or "art" alone).
 const AREA_WORDS = {
-  engineering: ["engineer*", "architect*", "civil", "mechanical"],
-  tech_data: ["software", "coder", "coding", "programmer", "developer", "data", "hacker", "computer*", "ai"],
+  engineering: ["engineer*", "architect*", "civil", "mechanical", "robotics"],
+  tech_data: ["software", "coder", "coding", "programmer", "developer", "data", "hacker", "computer*", "ai", "technology", "tech industry", "it sector"],
   natural_sci: ["scientist", "environment*", "forest*", "farmer", "farming", "agriculture", "wildlife", "astronaut"],
   health: ["doctor*", "nurse*", "medical", "medicine", "surgeon", "dentist", "hospital*", "physio*", "pharmac*", "healthcare", "डॉक्टर"],
-  design: ["designer*", "fashion", "artist", "animator"],
-  media: ["journalist*", "actor*", "actress", "writer*", "youtuber*", "filmmaker*", "director", "singer", "media"],
+  design: ["designer*", "design", "designing", "graphic design", "ui", "ux", "fashion", "artist", "animator", "animation", "illustrat*", "visual content"],
+  media: ["journalist*", "journalism", "reporter*", "news reporting", "actor*", "actress", "writer*", "youtuber*", "filmmaker*", "filmmaking", "film making", "films", "movies",
+    "storytell*", "tell stories", "content creat*", "director", "singer", "media", "mass communication"],
   business: ["business*", "entrepreneur*", "startup*", "shop", "manager"],
   finance: ["bank*", "accountant*", "ca", "chartered accountant", "accounts", "stock*", "finance"],
   humanities: ["teacher*", "teaching", "psycholog*", "social work*", "historian", "counsellor"],
@@ -63,7 +66,8 @@ const NEGATIVE = ["not", "dont", "doesnt", "didnt", "cant", "wont", "isnt", "hat
   "avoid", "except", "no", "without", "scared", "nahi", "nahin", "नहीं"];
 // Negative about a school subject, but not about an interest ("I work hard at cricket").
 const EFFORT = ["hard", "difficult", "tough", "struggle", "weak", "effort", "mushkil", "मुश्किल"];
-const POSITIVE = ["like", "love", "enjoy", "favourite", "favorite", "fun", "interesting", "good", "easy", "comfortable", "pasand", "पसंद"];
+const POSITIVE = ["like", "love", "enjoy", "favourite", "favorite", "fun", "interesting", "good", "easy", "comfortable", "pasand", "पसंद",
+  "accha", "acha", "achha", "badhiya", "maza", "mazaa", "अच्छा"];
 const FAMILY = ["parents", "father", "mother", "dad", "mom", "mum", "papa", "mummy", "family", "माता", "पिता", "पापा", "मम्मी"];
 const WANTS = ["want", "wants", "wanted", "expect*", "says", "say", "told", "force*", "chahte", "चाहते"];
 const TENTATIVE = ["maybe", "perhaps", "sometimes", "might", "a bit", "a little", "kind of", "i think", "shayad", "शायद"];
@@ -119,7 +123,7 @@ export function isVague(text) {
 }
 
 const UNSURE = ["not sure", "unsure", "dont know", "do not know", "no idea", "idk", "dunno", "not yet", "havent decided", "have not decided",
-  "cant say", "no clue", "not certain", "pata nahi", "nahi pata", "पता नहीं"];
+  "cant say", "no clue", "not certain", "pata nahi", "nahi pata", "पता नहीं", "decide nahi", "decided nahi", "socha nahi", "confused hoon", "samajh nahi", "abhi tak nahi"];
 
 /** True if the student says they are not sure. That is an answer too, never a reason to insist. */
 export const isUnsure = (text) => hasAny(normalise(text), UNSURE);
@@ -156,12 +160,25 @@ export function rejectsScience(text) {
 export function signalsFromText(group, value, text) {
   const found = new Map();
   if (!WORDS[group]) return [];
-  for (const { words, direction: feeling, effort, tentative, family } of clauses(text)) {
+  for (const { words, direction: feeling, positive, effort, tentative, family } of clauses(text)) {
     if (family) continue;
-    const direction = effort && WORDS[group] === SUBJECT_WORDS ? -1 : feeling;
+    // Finding a subject hard is about confidence, never a lack of interest: on a question about
+    // liking, "physics is difficult" says nothing either way, unless they also say they like it.
+    if (effort && group === "liking" && !positive && feeling > 0) continue;
+    const direction = effort && group === "confidence" ? -1 : feeling;
     for (const [trait, list] of Object.entries(WORDS[group])) {
       const word = list.find((w) => has(words, w));
-      if (!word || found.has(trait)) continue;
+      if (!word) continue;
+      const earlier = found.get(trait);
+      if (earlier) {
+        // "I love drawing. Actually I hate drawing": the answer says both, so it is mixed and tentative,
+        // never a clear yes from whichever came first. The interview asks about it.
+        if (Math.sign(earlier.value) !== direction && !earlier.mixed) {
+          const strength = group === "interest" ? Math.min(Math.abs(earlier.value), 0.3) : Math.abs(earlier.value);
+          found.set(trait, { ...earlier, value: Math.sign(earlier.value) * strength, certainty: "tentative", mixed: true });
+        }
+        continue;
+      }
       const strength = tentative && group === "interest" ? Math.min(value, 0.3) : value;
       found.set(trait, { group, trait, value: direction * strength, word: word.replace("*", ""), certainty: tentative ? "tentative" : "clear" });
     }
@@ -170,11 +187,15 @@ export function signalsFromText(group, value, text) {
   return [...found.values()].filter((s) => group !== "motivation" || s.value > 0);
 }
 
-/** Areas of work named in typed text: [{ clusterId, positive, family }]. */
+/**
+ * Areas of work named in typed text: [{ clusterId, positive, negative, family }].
+ * Naming an area is never a career goal on its own: callers decide what it means for their question.
+ * `negative` marks a "no" ("I don't want to be a doctor"), which must never become curiosity.
+ */
 export function areasFromText(text) {
-  return clauses(text).flatMap(({ words, positive, family }) => Object.entries(AREA_WORDS)
+  return clauses(text).flatMap(({ words, positive, direction, family }) => Object.entries(AREA_WORDS)
     .filter(([, list]) => hasAny(words, list))
-    .map(([clusterId]) => ({ clusterId, positive, family })));
+    .map(([clusterId]) => ({ clusterId, positive, negative: direction < 0, family })));
 }
 
 /** The options a student tapped, checked against the question. Unknown IDs are ignored. */

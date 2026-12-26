@@ -1,6 +1,8 @@
-// Writes the report as a two-page A4 PDF on the student's own device: text plus vector charts,
+// Writes the report as an A4 PDF on the student's own device: text plus vector charts,
 // with no outside library and no upload. The same report gives the same bytes, because the
 // file holds no date, author or ID.
+
+import { careerText } from "./report.mjs";
 
 export const PDF_FILENAME = "curious-minds-career-report.pdf";
 
@@ -158,9 +160,9 @@ function writer(scale) {
   return { s, words, heading, headingRow, bullet, pill };
 }
 
-// ---- Page 1 ----
+// ---- Sections ----
 
-function verdictBox(v, { s, words, pill, bullet }) {
+function verdictBox(v, { s, words, pill, bullet, heading }) {
   const inner = CONTENT_WIDTH - 24, gap = 18;
   const left = inner * 0.5, right = inner - left - gap;
   const badge = pill(v.badge, { size: 9.5, bold: true, fill: YELLOW, stroke: INK });
@@ -169,14 +171,14 @@ function verdictBox(v, { s, words, pill, bullet }) {
       words(v.title, { size: 9.5, bold: true, color: SOFT }, left), space(3),
       words(v.direction, { size: 18, bold: true }, left), space(5),
       badge, space(5),
-      words(v.subjects, { size: 8.5, color: SOFT }, left), v.subjects && space(3),
       words(v.summary, { size: 10 }, left), space(4),
-      words(v.meaning, { size: 8.5, color: SOFT }, left),
+      words(v.meaning, { size: 8.5, color: SOFT }, left), space(3),
+      words(v.preference, { size: 8.5 }, left),
     ]), left],
     [stack([words(v.reasonsTitle, { bold: true, size: 9.5 }, right), space(1), ...v.reasons.map((r) => bullet(r.text, right))], s(2)), right],
   ], gap);
-  const also = v.also && panel(stack([words(v.also.title, { bold: true, size: 9.5 }, inner - 18), words(v.also.text, {}, inner - 18)], 1), inner, { pad: 7, fill: WHITE });
-  return panel(stack([main, also], 8), CONTENT_WIDTH, { pad: 12, fill: PALE, stroke: YELLOW });
+  const listPanel = (title, list) => list.length && panel(stack([words(title, { bold: true, size: 9.5 }, inner - 18), ...list.map((r) => bullet(r.text, inner - 18))], 1), inner, { pad: 7, fill: WHITE });
+  return panel(stack([main, listPanel(v.cautionsTitle, v.cautions), listPanel(v.limitationsTitle, v.limitations)].filter(Boolean), 8), CONTENT_WIDTH, { pad: 12, fill: PALE, stroke: YELLOW });
 }
 
 // Each question is one part of the bar, so a skipped question never looks like a wrong answer.
@@ -272,41 +274,35 @@ function chartsBox(charts, kit, extra) {
   return panels(boxes, w, gap, () => ({ pad: 9 }));
 }
 
-// ---- Page 2 ----
+// ---- Page 2 and later ----
 
 const pairs = (list) => list.reduce((rows, item, i) => { if (i % 2) rows.at(-1).push(item); else rows.push([item]); return rows; }, []);
 
-function groupsGrid(groups, w, { words }, across) {
-  const gap = 16, cell = (w - gap * (across - 1)) / across;
-  const rows = [];
-  groups.forEach((g, i) => { if (i % across === 0) rows.push([]); rows.at(-1).push([stack([words(g.label, { bold: true, size: 8.5, color: SOFT }, cell), words(g.items.map((x) => x.text).join(" · "), {}, cell)], 0.5), cell]); });
-  return stack(rows.map((row) => columns(row, gap)), 5);
-}
-
 // One line per group: the label, then its items.
-function profileBox(p, { s, words, headingRow }) {
+function groupsBox(p, { s, words, headingRow }) {
   const w = CONTENT_WIDTH - 24, label = s(140);
   const rows = p.groups.map((g) => columns([[words(g.label, { bold: true, size: 8.5, color: SOFT }, label - 6), label], [words(g.items.map((x) => x.text).join(" · "), {}, w - label), w - label]], 0));
-  return panel(stack([headingRow(p.title, p.intro, w), stack(rows, 2.5)], 5), CONTENT_WIDTH, { pad: 10 });
+  return panel(stack([headingRow(p.title, p.intro, w), stack(rows, 2.5)], 5), CONTENT_WIDTH, { pad: 10, ...(p.id === "overview" ? { fill: PALE, stroke: YELLOW } : {}) });
 }
-
-const aspirationsBox = (a, kit) => a && panel(stack([
-  kit.headingRow(a.title, a.note, CONTENT_WIDTH - 24), groupsGrid(a.groups, CONTENT_WIDTH - 24, kit, a.groups.length)], 4), CONTENT_WIDTH, { pad: 10, fill: PALE, stroke: YELLOW });
 
 function careersBox(c, kit) {
-  const { s, words, headingRow } = kit, gap = 9, w = (CONTENT_WIDTH - gap) / 2, inner = w - 22;
-  const card = (career) => stack([
-    { h: s(11.5), draw: (x, top) => [roundRect(x, top - s(2), s(7), s(7), 2, areaColour(career.areaId)), text(career.area, { font: "F1", size: s(8.5), color: SOFT }, x + s(11), top - s(8.4))] },
-    words(career.title, { bold: true, size: 11 }, inner),
-    words(career.summary, {}, inner),
-    words(career.reason, { bold: true, size: 8.3 }, inner),
-    words(career.note, { size: 8.5, color: SOFT }, inner),
-  ], 1);
-  return stack([headingRow(c.title, c.intro, CONTENT_WIDTH), space(5),
-    stack(pairs(c.cards).map((row) => panels(row.map(card), w, gap, (i) => ({ pad: 7.5, accent: areaColour(row[i].areaId) }))), 6),
-    c.choices && space(5), words(c.choices, { bold: true })]);
+  const { s, words, heading } = kit, gap = 9, w = (CONTENT_WIDTH - gap) / 2, inner = w - 22;
+  const tag = (career) => ({ h: s(11.5), draw: (x, top) => [roundRect(x, top - s(2), s(7), s(7), 2, areaColour(career.areaId)), text(career.area, { font: "F1", size: s(8.5), color: SOFT }, x + s(11), top - s(8.4))] });
+  const card = (career) => {
+    const lines = careerText(career); // area, title, status, then the rest, in the report's own order
+    return stack([tag(career), words(lines[1], { bold: true, size: 11 }, inner), words(lines[2], { bold: true, size: 8.5, color: SOFT }, inner),
+      ...lines.slice(3).map((l) => words(l, { size: 8.5 }, inner))], 1);
+  };
+  const label = s(170), rest = CONTENT_WIDTH - 24 - label;
+  const chosen = c.chosen.map((x) => columns([[words(`${x.place}. ${x.title}`, { bold: true }, label - 6), label], [words(x.statusLabel, { size: 8.5 }, rest), rest]], 0));
+  const explore = c.explore.map((x) => stack([words(x.title, { bold: true }, CONTENT_WIDTH - 24), words(x.statusLabel, { size: 8.5, color: SOFT }, CONTENT_WIDTH - 24), words(x.text, { size: 8.5 }, CONTENT_WIDTH - 24)], 0.5));
+  return [
+    panel(stack([heading(c.title), words(c.chosenTitle, { bold: true, size: 10 }), words(c.chosenIntro, { size: 8.5, color: SOFT }), ...chosen], 4), CONTENT_WIDTH, { pad: 10, fill: PALE, stroke: YELLOW }),
+    { ...stack([words(c.alignedTitle, { bold: true, size: 10.5 }), words(c.alignedIntro, { size: 8.5, color: SOFT })], 2), keepWithNext: true }, // never left alone at the foot of a page
+    ...pairs(c.aligned).map((row) => panels(row.map(card), w, gap, (i) => ({ pad: 7.5, accent: areaColour(row[i].areaId) }))),
+    c.explore.length && panel(stack([words(c.exploreTitle, { bold: true, size: 10 }), ...explore], 4), CONTENT_WIDTH, { pad: 10 }),
+  ].filter(Boolean);
 }
-
 function stepsBox(steps, kit) {
   const { s, words, headingRow } = kit, gap = 16, w = (CONTENT_WIDTH - 24 - gap) / 2, indent = s(20);
   const step = ({ title, text: body }, i) => {
@@ -317,40 +313,69 @@ function stepsBox(steps, kit) {
     ...pairs(steps.items.map(step)).map((row) => columns(row.map((b) => [b, w]), gap))], 5), CONTENT_WIDTH, { pad: 10 });
 }
 
-// ---- Fitting: exactly two pages, at the largest text size that fits ----
+// ---- Fitting: sections flow from sheet to sheet. A section that does not fit moves to the next
+//      sheet whole, so nothing is ever cut off. ----
 
-const SCALES = [1.1, 1.08, 1.06, 1.04, 1.02, 1, 0.98, 0.96, 0.94, 0.92, 0.9];
+const SCALES = [1.06, 1.04, 1.02, 1, 0.98, 0.96, 0.94, 0.92, 0.9];
 const ROOM = PAGE.height - PAGE.top - PAGE.bottom;
-const MIN_GAP = 9, MAX_GAP = 18;
+const MIN_GAP = 9;
+export const MAX_PAGES = 6;
 
-const masthead = (report, one, { words }) => columns([
+const masthead = (report, page, { words }) => columns([
   [stack([words(report.brand, { bold: true, size: 9, color: SOFT }, 290), words(report.title, { bold: true, size: 17 }, 290)], 0), 290],
-  [stack([space(12), words(report.intro, { size: 8.5, color: SOFT }, CONTENT_WIDTH - 290), words(one.title, { bold: true, size: 9 }, CONTENT_WIDTH - 290)], 1), CONTENT_WIDTH - 290]], 0);
+  [stack([space(12), words(report.intro, { size: 8.5, color: SOFT }, CONTENT_WIDTH - 290), words(page.title, { bold: true, size: 9 }, CONTENT_WIDTH - 290)], 1), CONTENT_WIDTH - 290]], 0);
 
-function pageBoxes(report, kit, extra = 0) {
-  const { words } = kit, [one, two] = report.pages;
-  return [
-    [masthead(report, one, kit),
-      verdictBox(one.verdict, kit), aptitudeBox(one.aptitude, kit), chartsBox(one.charts, kit, extra)],
-    [words(two.title, { bold: true, size: 14 }), profileBox(two.profile, kit), aspirationsBox(two.aspirations, kit), careersBox(two.careers, kit), stepsBox(two.steps, kit),
-      words(report.disclaimer, { size: 8.5, color: SOFT })],
-  ].map((boxes) => boxes.filter(Boolean));
+function sectionBoxes(section, kit) {
+  if (section.kind === "groups") return [groupsBox(section, kit)];
+  if (section.kind === "verdict") return [verdictBox(section, kit)];
+  if (section.kind === "charts") return [stack([kit.heading(section.title), chartsBox(section.charts, kit, 0)], 4)];
+  if (section.kind === "aptitude") return [aptitudeBox(section, kit)];
+  if (section.kind === "careers") return careersBox(section, kit);
+  if (section.kind === "steps") return [stepsBox(section, kit)];
+  throw new Error(`Unknown section kind: ${section.kind}`);
 }
-const heightOf = (boxes) => boxes.reduce((sum, b) => sum + b.h, 0) + MIN_GAP * (boxes.length - 1);
+
+// The whole report as one list of boxes, in reading order. A page title is kept with what follows it.
+function reportBoxes(report, kit) {
+  return report.pages.flatMap((page, i) => [
+    i === 0 ? masthead(report, page, kit) : { ...kit.words(page.title, { bold: true, size: 14 }), keepWithNext: true },
+    ...page.sections.flatMap((section) => sectionBoxes(section, kit)),
+    ...(i === report.pages.length - 1 ? [kit.words(report.disclaimer, { size: 8.5, color: SOFT })] : []),
+  ]);
+}
+
+// Puts boxes on sheets in order, moving a box that does not fit to the next sheet whole.
+function paginate(boxes) {
+  const sheets = [];
+  let sheet = [], used = 0;
+  boxes.forEach((box, i) => {
+    const next = box.keepWithNext ? boxes[i + 1] : null;
+    const need = box.h + (next ? MIN_GAP + next.h : 0) + (sheet.length ? MIN_GAP : 0);
+    if (used + need > ROOM && sheet.length) { sheets.push(sheet); sheet = []; used = 0; }
+    used += box.h + (sheet.length ? MIN_GAP : 0);
+    sheet.push(box);
+  });
+  if (sheet.length) sheets.push(sheet);
+  return sheets;
+}
 
 /**
- * Returns { scale, pages }: two lists of drawing commands. If the text does not fit even at the
- * smallest readable size it throws, so a page is never cut off and there is never a third one.
+ * Returns { scale, pages }: lists of drawing commands, one per sheet, using the fewest sheets and
+ * then the largest text that keeps that number. If a section cannot fit on one sheet, or the report
+ * needs more than MAX_PAGES, even at the smallest readable size, it throws, so nothing is cut off.
  */
 export function layoutReport(report) {
-  const scale = SCALES.find((x) => pageBoxes(report, writer(x)).every((boxes) => heightOf(boxes) <= ROOM));
-  if (!scale) throw Object.assign(new Error("The report does not fit on two pages"), { code: "TOO_LONG" });
-  const kit = writer(scale);
-  const spare = ROOM - heightOf(pageBoxes(report, kit)[0]) - 3 * (MAX_GAP - MIN_GAP);
-  const pages = pageBoxes(report, kit, Math.min(60, Math.max(0, spare))).map((boxes) => {
-    const gap = Math.min(MAX_GAP, MIN_GAP + (ROOM - heightOf(boxes)) / (boxes.length - 1));
-    return [rect(0, PAGE.height, PAGE.width, PAGE.height, CREAM), rect(0, PAGE.height, PAGE.width, 6, YELLOW), ...stack(boxes, gap).draw(PAGE.margin, PAGE.height - PAGE.top)];
-  });
+  const options = SCALES.map((scale) => {
+    const boxes = reportBoxes(report, writer(scale));
+    return boxes.some((b) => b.h > ROOM) ? null : { scale, sheets: paginate(boxes) };
+  }).filter((o) => o && o.sheets.length <= MAX_PAGES);
+  if (!options.length) throw Object.assign(new Error("The report does not fit"), { code: "TOO_LONG" });
+  const fewest = Math.min(...options.map((o) => o.sheets.length));
+  const { scale, sheets } = options.find((o) => o.sheets.length === fewest); // SCALES runs from largest to smallest
+  const pages = sheets.map((boxes) => [
+    rect(0, PAGE.height, PAGE.width, PAGE.height, CREAM), rect(0, PAGE.height, PAGE.width, 6, YELLOW),
+    ...stack(boxes, MIN_GAP).draw(PAGE.margin, PAGE.height - PAGE.top),
+  ]);
   return { scale, pages };
 }
 

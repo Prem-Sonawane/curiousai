@@ -40,7 +40,13 @@ test("phrase: a good reply is returned, after the same checks the browser uses",
   const [params] = client.calls;
   assert.equal(params.model, DEFAULT_MODEL);
   assert.equal(params.config.responseMimeType, "application/json");
-  assert.ok(params.config.abortSignal && params.config.httpOptions.timeout > 0);
+  assert.ok(params.config.abortSignal);
+  // Gemini rejects a request deadline under 10 seconds, so none is sent; the abort signal enforces ours.
+  assert.equal(params.config.httpOptions?.timeout, undefined);
+  assert.deepEqual(params.config.thinkingConfig, { thinkingLevel: "LOW" });
+  const off = make(PHRASE_OK, { env: { ...ENV, GEMINI_THINKING: "off" } });
+  await call(off.handler, phrase());
+  assert.equal(off.client.calls[0].config.thinkingConfig, undefined);
 });
 
 test("interpret: the reading is returned for the interview to check", async () => {
@@ -155,4 +161,23 @@ test("the key is read only on the server, and nothing in the browser holds or ca
   assert.doesNotMatch(server, /console\.\w+\([^)]*(answer|text|key|prompt)/i);
   const ignored = readFileSync(new URL("../../.gitignore", import.meta.url), "utf8");
   assert.match(ignored, /^\.env\.local$/m);
+});
+
+test("discovery questions: never reworded, but their answers can be read", async () => {
+  const { handler, client } = make(PHRASE_OK);
+  const refused = await call(handler, phrase({ question: { id: "Q13" } }));
+  assert.equal(refused.status, 400);
+  assert.equal(client.calls.length, 0, "a fixed question must not reach the model");
+  const reading = { quality: "useful", concern: false, evidence: [], streamPreference: { want: ["COMMERCE"], avoid: [], family: ["PCB"] }, streamReasons: ["own_interest"] };
+  const reader = make(reading);
+  const r = await call(reader.handler, interpret("Mummy wants PCB but I want commerce because I like business", { id: "Q13" }));
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.interpretation.streamPreference.family, ["PCB"]);
+  const prompt = JSON.parse(reader.client.calls[0].contents);
+  assert.ok(prompt.whatThisQuestionCanTellUs.some((line) => /streamPreference/.test(line)));
+  assert.ok(reader.client.calls[0].config.responseJsonSchema.properties.streamPreference);
+  // Discovery follow-ups are rebuilt from engine IDs too, and nothing else is accepted.
+  for (const [question, status] of [[{ id: "DS-EXPERIMENT", clusterId: "business" }, 200], [{ id: "DS-SUBJECT", subject: "maths" }, 200], [{ id: "DS-SUBJECT", subject: "<b>" }, 400], [{ id: "DS-STREAM-WHY", stream: "MBA" }, 400]]) {
+    assert.equal((await call(make(reading).handler, interpret("I would sell notebooks", question))).status, status, JSON.stringify(question));
+  }
 });

@@ -95,7 +95,9 @@ test("the mock adapter's replies pass every check for a whole interview", async 
   while (interview.current()) {
     const q = interview.current();
     const r = await phraseQuestion(createMockAdapter(), q, interview.conversationContext());
-    assert.equal(r.source, "mock", `${q.id}: ${r.reason}`);
+    // Discovery questions name streams and subjects, so no adapter may reword them.
+    assert.equal(r.source, q.fixedWording ? "engine" : "mock", `${q.id}: ${r.reason}`);
+    if (q.fixedWording) assert.equal(r.questionText, q.text);
     interview.answer(answers[q.id] ?? { selected: { unsure: true } });
   }
 });

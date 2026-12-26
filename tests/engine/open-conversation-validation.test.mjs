@@ -9,7 +9,7 @@ import { judge } from "./open-conversation-harness.mjs";
 import { needsSupport } from "../../public/engine/safety.mjs";
 
 const KNOWN_GOOD = new Set(["P1", "P2", "P3", "P4", "P4b", "S1", "S4", "I1", "I2", "I3", "I4", "I5", "I9", "I10", "I11", "I12", "B1", "B2", "B3", "B4", "B6",
-  "C1", "C2", "T2", "T3", "M1", "M3", "M4", "F2", "F3", "F4", "F6", "A2", "A3", "A4", "A5", "A6", "X2"]);
+  "C1", "C2", "T2", "T3", "M1", "M3", "M4", "F1", "F2", "F3", "F4", "F6", "A2", "A3", "A4", "A5", "A6", "X2"]);
 
 for (const c of CASES) {
   const name = `${c.id} ${c.q} "${c.text}"`;

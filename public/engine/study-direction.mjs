@@ -15,6 +15,7 @@
 import { CLUSTERS, STREAM_SUBJECT_WEIGHTS } from "./taxonomy.mjs";
 import { STREAMS } from "./vocabulary.mjs";
 import { CAREER_BY_ID } from "./careers.mjs";
+import { LIBRARY_BY_ID } from "./career-library.mjs";
 import { AREA_LABELS, STYLE_LABELS, SUBJECT_LABELS } from "./labels.mjs";
 import { DOMAIN_LABELS } from "./aptitude.mjs";
 import { answerFingerprint, toEngineInput } from "./profile.mjs";
@@ -60,6 +61,9 @@ const join = (items) => {
   return `${items.slice(0, -1).join(", ")}${last}${items.at(-1)}`;
 };
 const isScienceArea = (clusterId) => isScienceCareer({ clusterId, streamTags: [] });
+// A career the student chose from the 20-card library, read the same way as a catalogue career:
+// its area, and the stream shelf it is filed on.
+const libraryCareer = (id) => { const c = LIBRARY_BY_ID.get(id); return c && { clusterId: c.clusterId, streamTags: [c.shelf] }; };
 
 /**
  * Returns {
@@ -107,7 +111,7 @@ export function recommendStudyDirection(profile, { ruledOut = {}, rankedIds = []
   const strongArea = linkedAreas(primary).find((c) => c.confidence === "strong");
   const likedSubjects = Object.keys(STREAM_SUBJECT_WEIGHTS[primary]).filter((s) => (input.values.subject[s] ?? 0) >= RULES.likedSubject);
   const styleFits = strongArea && strongArea.parts.style > 0;
-  const aligned = rankedIds.map((id) => CAREER_BY_ID.get(id)).filter((c) => c
+  const aligned = rankedIds.map((id) => CAREER_BY_ID.get(id) ?? libraryCareer(id)).filter((c) => c
     && (CLUSTERS[c.clusterId].streams[primary] >= RULES.rankedRelevance || c.streamTags.includes(primary))).length;
   const unresolved = (profile.contradictions ?? []).some((c) => c.status === "open");
   const strong = !alternative && !unresolved && lead >= RULES.strongLead && strongArea && likedSubjects.length > 0

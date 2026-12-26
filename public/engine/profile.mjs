@@ -18,7 +18,7 @@ const PROFILE_FIELDS = [
   "schemaVersion", "engineVersion", "sessionId", "language", "interviewStatus", "interests",
   "subjects", "observedStrengths", "workStyle", "motivations", "exposure", "statedAspirations", "aspirations",
   "lifestyle", "constraints", "contradictions", "evidence", "answerIds", "aptitude", "clusterScores",
-  "streamScores", "streamOutcome",
+  "streamScores", "streamOutcome", "discovery",
 ];
 
 const QUESTION_ID = /^(Q(0[1-9]|1[01])(-[A-Z]+)?|FU-[A-Z0-9-]+|APT)$/;

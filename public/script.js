@@ -42,7 +42,7 @@ const IS_LOCAL_DEV = ["localhost", "127.0.0.1"].includes(window.location.hostnam
 /* ═══ STATE ═══════════════════════════════════════════════ */
 const S = {
   name:"", age:"", phone:"", email:"", city:"", theme:"dark",
-  convDone:false, careerProfile:null, ruledOut:null, cardRuledOut:null, rankedCareerIds:null, savedCareerIds:[],
+  convDone:false, careerProfile:null, ruledOut:null, rankedCareerIds:null, savedCareerIds:[],
   scores:{ numerical:0, logical:0, verbal:0, abstract:0, dataInt:0 },
   pool:[], ranked:[],
   reportData:null, charts:{},
@@ -682,7 +682,7 @@ let interviewBusy = false;    // true while the next question is being prepared
 async function loadInterviewEngine() {
   const modules = await Promise.all([
     import("./engine/interview.mjs"), import("./engine/conversation.mjs"), import("./engine/safety.mjs"), import("./engine/aptitude.mjs"),
-    import("./engine/exploration.mjs"), import("./engine/ranking.mjs"),
+    import("./engine/library-cards.mjs"), import("./engine/ranking.mjs"), import("./engine/pathways.mjs"),
     import("./engine/report.mjs"), import("./engine/pdf.mjs"),
   ]);
   return Object.assign({}, ...modules);
@@ -755,9 +755,26 @@ async function askNextQuestion() {
   const text = [wording.acknowledgement, wording.questionText].filter(Boolean).join(" ");
   setLock(false);
   addAIMsg(text);
+  if (question.info === "combinations") addCombinationPanel();
   readyForAnswer();
   const { number, about } = interview.progress();
   document.getElementById("convProgress").textContent = `Discovery conversation: ${number} of about ${about}`;
+}
+
+// What each stream usually studies, shown beside the question about Class 11 subjects. Built from
+// engine data with textContent only. It informs the answer but offers nothing to tap.
+function addCombinationPanel() {
+  const { STREAM_COMBINATIONS: combos, CLASS12_SUBJECTS: names, STREAM_LABELS: labels, COMBINATION_NOTE: note } = interviewEngine;
+  const subjects = (ids) => ids.map((id) => names[id]).join(", ");
+  const rows = Object.entries(combos).map(([stream, c]) => el("div", "combo",
+    el("h5", "", labels[stream]),
+    el("p", "", el("strong", "", c.chooseFrom ? "Usually: " : "Core: "), c.chooseFrom ? `${subjects(c.core)}, plus a few of ${subjects(c.chooseFrom)}` : subjects(c.core)),
+    el("p", "combo-optional", el("strong", "", "Sometimes offered: "), subjects(c.optional))));
+  const panel = el("div", "msg msg-ai msg-info", el("div", "msg-bub combo-panel", ...rows, el("p", "combo-note", note)));
+  panel.setAttribute("role", "note");
+  panel.setAttribute("aria-label", "Subjects in each stream");
+  document.getElementById("chatFeed").appendChild(panel);
+  scrollFeed();
 }
 
 // The conversation is open-ended: students answer in their own words, typed or spoken. The
@@ -1017,47 +1034,44 @@ function finishActivity() {
   box.focus();
 }
 
-/* ═══ CAREER EXPLORATION CARDS ═══════════════════════════
-   public/engine/ chooses the careers and writes every line from local content.
-   No AI, no scores and no streams. Choices last only until the page is closed.
+/* ═══ CAREER LIBRARY ═══════════════════════════════════
+   public/engine/library-cards.mjs writes every card from local content. The student explores all
+   20 careers, five filed under each stream, and chooses their own top five. The cards themselves
+   are neutral: how a career connects with their answers is only in the detailed view, so the
+   cards never steer which careers a student picks. Choices last only until the page is closed.
 ═══════════════════════════════════════════════════════════ */
-let exploration = null;   // { mode, intro, cards, more }
+let library = null;   // { intro, shelves, cards }
 let ranking = null;
 let saved = null;
 
-function startExploration({ includeAvoided = false } = {}) {
+function startExploration() {
   revealSection("sec-professions");
   markActive("professions");
-  const ruledOut = includeAvoided ? { science: S.ruledOut?.science } : S.ruledOut ?? {};
   try {
-    exploration = interviewEngine.buildExploration(S.careerProfile, { ruledOut });
-    S.cardRuledOut = ruledOut;
-    const ids = allCareers().map((c) => c.id);
+    library = interviewEngine.buildLibraryCards(S.careerProfile, { ruledOut: S.ruledOut ?? {} });
+    const ids = library.cards.map((c) => c.id);
     ranking = interviewEngine.createRanking(ids);
     saved = interviewEngine.createSaved(ids, S.savedCareerIds);
   } catch (err) {
     console.error("Career cards failed:", err);
-    showExplorationProblem(err.code === "TOO_FEW");
+    showExplorationProblem();
     return;
   }
   showExplorePanel("exploreChoose");
-  document.getElementById("exploreIntro").replaceChildren(...exploration.intro.map((line) => el("p", "", line)));
-  document.getElementById("exploreGrid").replaceChildren(...exploration.cards.map(careerCard));
-  document.getElementById("btnMoreCareers").classList.toggle("hidden", !exploration.more.length);
-  renderRanking("");
-  renderSaved();
-}
-
-const allCareers = () => [...exploration.cards, ...exploration.more];
-
-function showMoreCareers() {
-  const cards = exploration.more.map(careerCard);
-  document.getElementById("exploreGrid").append(...cards);
+  document.getElementById("exploreIntro").replaceChildren(...library.intro.map((line) => el("p", "", line)));
+  document.getElementById("exploreGrid").replaceChildren(...library.shelves.map((shelf) => {
+    const heading = el("h3", "shelf-title", shelf.label);
+    heading.id = `shelf-${shelf.stream}`;
+    const group = el("section", "explore-shelf", heading, el("div", "explore-shelf-grid", ...shelf.cards.map(careerCard)));
+    group.setAttribute("aria-labelledby", heading.id);
+    return group;
+  }));
   document.getElementById("btnMoreCareers").classList.add("hidden");
   renderRanking("");
   renderSaved();
-  cards[0]?.querySelector(".explore-open").focus();
 }
+
+const allCareers = () => library.cards;
 
 function showExplorePanel(id) {
   for (const panel of ["exploreProblem", "exploreChoose", "exploreDone"]) {
@@ -1065,14 +1079,12 @@ function showExplorePanel(id) {
   }
 }
 
-function showExplorationProblem(tooFew) {
-  const button = el("button", "btn-next", tooFew ? "Include the areas I wanted to avoid" : "Try again");
-  button.addEventListener("click", () => startExploration({ includeAvoided: tooFew }));
+function showExplorationProblem() {
+  const button = el("button", "btn-next", "Try again");
+  button.addEventListener("click", () => startExploration());
   document.getElementById("exploreProblem").replaceChildren(
-    el("h3", "", tooFew ? "There are not enough careers left to show" : "We could not prepare your cards"),
-    el("p", "", tooFew
-      ? "You asked to avoid many areas, so fewer than six careers are left. You can include those areas again, just to compare."
-      : "Something went wrong on our side. Your answers are still here, so please try again."),
+    el("h3", "", "We could not prepare your cards"),
+    el("p", "", "Something went wrong on our side. Your answers are still here, so please try again."),
     button);
   showExplorePanel("exploreProblem");
 }
@@ -1098,7 +1110,7 @@ function careerButton(className, text, run) {
 const saveButton = (career) => careerButton("explore-save", "♡", () => saveCareer(career.id));
 const pickButton = (career) => careerButton("explore-pick", "", () => pickCareer(career.id));
 
-// A short card. Everything else is in the detailed view.
+// A short, neutral card. Everything else is in the detailed view.
 function careerCard(career) {
   const heading = el("h3", "", career.title);
   heading.id = `career-${career.id}`;
@@ -1109,7 +1121,7 @@ function careerCard(career) {
     el("div", "explore-top", areaTag(career), saveButton(career)),
     heading,
     el("p", "explore-summary", career.summary),
-    el("p", "explore-reason", el("strong", "", career.reasonsTitle), career.reason),
+    el("p", "explore-reason", el("strong", "", "A normal day: "), career.day[0]),
     el("div", "explore-actions", open, pickButton(career)));
   card.dataset.career = career.id;
   card.setAttribute("aria-labelledby", heading.id);
@@ -1137,18 +1149,20 @@ function careerDetail(career) {
   title.tabIndex = -1;
   const close = careerButton("detail-close", "✕", closeCareer);
   close.setAttribute("aria-label", "Close");
+  const { match } = career;
   return el("div", `career-detail ${areaClass(career)}`,
     el("div", "explore-top", areaTag(career), close),
     title,
-    part("What people in this career do", el("p", "", career.description), ...(career.note ? [el("p", "explore-note", career.note)] : [])),
-    part(career.reasonsTitle, list(career.reasons)),
+    part("What people in this career do", el("p", "", career.summary), list(career.day)),
+    part(`How this connects with your answers: ${match.label}`, list(match.reasons.map((r) => r.text)),
+      ...(match.mismatches.length ? [el("p", "explore-note", "Worth knowing:"), list(match.mismatches.map((m) => m.text))] : [])),
     el("div", "detail-columns",
-      part("Skills involved", list(career.skills, "ul", "detail-tags")),
-      part("School subjects that connect", list(career.subjects, "ul", "detail-tags"))),
-    part("How people often get there", list(career.pathway, "ol")),
-    part("Where people work", list(career.workplaces)),
-    part("What you could do now", list(career.next)),
-    el("p", "detail-note", "This is general information to help you explore. Check subject and course rules with your school."),
+      part("Main tasks", list(career.tasks, "ul", "detail-tags")),
+      part("Skills involved", list(career.skills, "ul", "detail-tags"))),
+    part("Class 12 subjects that connect", list(career.subjects, "ul", "detail-tags")),
+    part("Degree pathways", list(career.degrees.map((d) => `${d.name}. Entrance: ${d.exams.join(", ")}.`)), ...(career.routes.length ? [list(career.routes)] : [])),
+    part("Which streams can lead here", list(career.streams.map((s) => `${s.label}: ${s.text}${s.missing.length ? ` (needs ${s.missing.join(", ")})` : ""}`))),
+    el("p", "detail-note", "This is general information to help you explore. Degree rules change every year: check the current official bulletin and your school's subject list."),
     el("div", "detail-actions", saveButton(career), pickButton(career), careerButton("explore-open", "Back to careers", closeCareer)));
 }
 
@@ -1192,9 +1206,9 @@ function renderRanking(message) {
     const card = button.closest("[data-career]");
     const place = ids.indexOf(card.dataset.career) + 1;
     card.classList.toggle("selected", place > 0);
-    button.textContent = place ? `Number ${place} ✓` : ids.length >= total ? "List is full" : "+ My list";
-    button.setAttribute("aria-label", `${place ? `Number ${place} in your list. Remove`
-      : ids.length >= total ? "You have five. Remove one to add this" : "Add to my list"}: ${careerTitle(card.dataset.career)}`);
+    button.textContent = place ? `Number ${place} ✓` : ids.length >= total ? "List is full" : "+ My top five";
+    button.setAttribute("aria-label", `${place ? `Number ${place} in your top five. Remove`
+      : ids.length >= total ? "You have five. Remove one to add this" : "Add to my top five"}: ${careerTitle(card.dataset.career)}`);
     button.setAttribute("aria-pressed", String(place > 0));
     button.classList.toggle("is-full", !place && ids.length >= total);
   });
@@ -1220,9 +1234,13 @@ function renderRanking(message) {
     return row;
   });
   document.getElementById("rankList").replaceChildren(...rows);
-  document.getElementById("rankCount").textContent = ids.length ? `${ids.length} of up to ${total} chosen` : "Optional. Choosing careers you like can make your study direction clearer.";
+  const left = total - ids.length;
+  document.getElementById("rankCount").textContent = ids.length ? `${ids.length} of ${total} chosen` : "Explore freely. When you are ready, choose your five favourite careers.";
   document.getElementById("rankStatus").textContent = message;
   document.getElementById("btnRankReset").disabled = ids.length === 0;
+  const next = document.getElementById("btnRankContinue");
+  next.disabled = left > 0;
+  next.textContent = left > 0 ? `Choose ${left} more to see your report` : "See my report";
 }
 
 function moveCareer(id, step) {
@@ -1235,16 +1253,16 @@ function moveCareer(id, step) {
 }
 
 function finishExploration() {
+  if (!ranking.isComplete()) return; // the button stays disabled until five are chosen
   S.rankedCareerIds = ranking.ids();
   markDone("professions");
   const change = el("button", "btn-prev", "← Change my choices");
   change.addEventListener("click", changeChoices);
   const box = document.getElementById("exploreDone");
   box.replaceChildren(
-    el("h3", "", S.rankedCareerIds.length ? "The careers you chose" : "Your report is ready"),
-    ...(S.rankedCareerIds.length ? [el("ol", "", ...S.rankedCareerIds.map((id) => el("li", "", careerTitle(id))))] : []),
-    el("p", "", S.rankedCareerIds.length ? "Your report is below. It uses these choices together with what you told us in the chat."
-      : "Your report is below. You did not choose any careers, and that is fine. You can go back and choose some at any time."),
+    el("h3", "", "Your top five careers"),
+    el("ol", "", ...S.rankedCareerIds.map((id) => el("li", "", careerTitle(id)))),
+    el("p", "", "Your report is below. It compares these choices with what you told us in the chat, and keeps them separate from the careers the engine found."),
     change);
   showExplorePanel("exploreDone");
   showReport();
@@ -1274,7 +1292,7 @@ function showReport() {
   document.getElementById("reportStatus").textContent = "";
   try {
     careerReport = interviewEngine.buildReport({
-      profile: S.careerProfile, ruledOut: S.ruledOut, cardRuledOut: S.cardRuledOut, rankedIds: S.rankedCareerIds,
+      profile: S.careerProfile, ruledOut: S.ruledOut, picks: S.rankedCareerIds,
     });
     body.replaceChildren(...reportNodes(careerReport));
   } catch (err) {
@@ -1310,9 +1328,8 @@ const listOf = (className, items) => el("ul", className, ...items.map((item) => 
 }));
 const textIf = (tag, className, text) => (text ? [el(tag, className, text)] : []);
 
-// Two sheets on screen, matching the two pages of the PDF.
+// One sheet on screen per report page. The PDF flows the same sections, in the same order.
 function reportNodes(report) {
-  const [one, two] = report.pages;
   const section = (id, title, className, ...content) => {
     const heading = el("h4", "report-heading", title);
     heading.id = `report-${id}`;
@@ -1321,37 +1338,40 @@ function reportNodes(report) {
     return node;
   };
   const groups = (list) => el("div", list.length ? "report-groups" : "hidden", ...list.map((g) => el("div", "report-group", el("h5", "", g.label), listOf("report-chips", g.items))));
-  const { verdict: v, aptitude: a, charts } = one;
-  const { profile, aspirations, careers, steps } = two;
-
-  return [
-    el("article", "report-sheet",
-      el("header", "report-header", el("p", "report-brand", report.brand), el("h3", "report-title", report.title), el("p", "", report.intro), el("p", "report-page-title", one.title)),
-      section("verdict", v.title, `report-verdict report-verdict--${v.state}`,
-        el("div", "verdict-main",
-          el("div", "",
-            el("p", "verdict-direction", v.direction), el("p", "verdict-badge", v.badge),
-            ...textIf("p", "report-soft", v.subjects), el("p", "verdict-summary", v.summary), el("p", "report-soft", v.meaning)),
-          el("div", "", el("h5", "", v.reasonsTitle), listOf("verdict-reasons", v.reasons))),
-        ...(v.also ? [el("div", "verdict-also", el("h5", "", v.also.title), el("p", "", v.also.text))] : [])),
-      section("aptitude", a.title, "", aptitudeChart(a), el("p", "report-soft", a.note)),
-      el("div", "report-charts", ...charts.map(chartNode))),
-    el("article", "report-sheet",
-      el("h3", "report-title report-title--second", two.title),
-      section("profile", profile.title, "", el("p", "report-soft", profile.intro), groups(profile.groups)),
-      ...(aspirations ? [section("aspirations", aspirations.title, "report-aspirations", el("p", "report-soft", aspirations.note), groups(aspirations.groups))] : []),
-      section("careers", careers.title, "report-section--plain", el("p", "report-soft", careers.intro),
-        el("div", "report-careers", ...careers.cards.map(reportCareer)), ...textIf("p", "report-choices", careers.choices)),
-      section("steps", steps.title, "", el("p", "report-soft", steps.intro),
-        el("ol", "report-steps", ...steps.items.map((step) => el("li", "", el("h5", "", step.title), el("p", "", step.text))))),
-      el("p", "report-soft", report.disclaimer)),
-  ];
+  const draw = {
+    groups: (s) => section(s.id, s.title, `report-${s.id}`, ...textIf("p", "report-soft", s.intro), groups(s.groups)),
+    verdict: (v) => section(v.id, v.title, `report-verdict report-verdict--${v.confidence}`,
+      el("div", "verdict-main",
+        el("div", "",
+          el("p", "verdict-direction", v.direction), el("p", "verdict-badge", v.badge),
+          el("p", "verdict-summary", v.summary), el("p", "report-soft", v.meaning), el("p", "", v.preference)),
+        el("div", "", el("h5", "", v.reasonsTitle), listOf("verdict-reasons", v.reasons))),
+      ...(v.cautions.length ? [el("div", "verdict-also", el("h5", "", v.cautionsTitle), listOf("verdict-reasons", v.cautions))] : []),
+      ...(v.limitations.length ? [el("div", "verdict-also", el("h5", "", v.limitationsTitle), listOf("verdict-reasons", v.limitations))] : [])),
+    charts: (c) => section(c.id, c.title, "report-section--plain", el("div", "report-charts", ...c.charts.map(chartNode))),
+    aptitude: (a) => section(a.id, a.title, "", aptitudeChart(a), el("p", "report-soft", a.note)),
+    careers: (c) => section(c.id, c.title, "report-section--plain",
+      el("div", "report-chosen", el("h5", "", c.chosenTitle), el("p", "report-soft", c.chosenIntro),
+        el("ul", "report-chosen-list", ...c.chosen.map((x) => { const li = el("li", "", el("strong", "", `${x.place}. ${x.title}`), el("span", "report-soft", x.statusLabel)); li.dataset.career = x.id; return li; }))),
+      el("h5", "", c.alignedTitle), el("p", "report-soft", c.alignedIntro),
+      el("div", "report-careers", ...c.aligned.map(reportCareer)),
+      ...(c.explore.length ? [el("h5", "", c.exploreTitle), el("ul", "report-explore", ...c.explore.map((x) => { const li = el("li", "", el("strong", "", x.title), el("span", "report-soft", x.statusLabel), el("span", "", x.text)); li.dataset.career = x.id; return li; }))] : [])),
+    steps: (s) => section(s.id, s.title, "", el("p", "report-soft", s.intro),
+      el("ol", "report-steps", ...s.items.map((step) => el("li", "", el("h5", "", step.title), el("p", "", step.text))))),
+  };
+  return report.pages.map((page, i) => el("article", "report-sheet",
+    i === 0
+      ? el("header", "report-header", el("p", "report-brand", report.brand), el("h3", "report-title", report.title), el("p", "", report.intro), el("p", "report-page-title", page.title))
+      : el("h3", "report-title report-title--second", page.title),
+    ...page.sections.map((s) => draw[s.kind](s)),
+    ...(i === report.pages.length - 1 ? [el("p", "report-soft", report.disclaimer)] : [])));
 }
 
-// The same look as the cards in the exploration step, without the buttons.
+// A detailed career card: the same lines, in the same order, as the PDF.
 function reportCareer(career) {
-  const card = el("div", `report-career ${areaClass(career)}`, areaTag(career), el("h5", "", career.title),
-    el("p", "", career.summary), el("p", "report-career-reason", career.reason), ...textIf("p", "report-soft", career.note));
+  const [, title, status, ...rest] = interviewEngine.careerText(career);
+  const card = el("div", `report-career ${areaClass(career)}`, areaTag(career), el("h5", "", title),
+    el("p", "report-career-reason", status), ...rest.map((line) => el("p", line.startsWith("Watch out") ? "report-soft" : "", line)));
   card.dataset.career = career.id;
   return card;
 }
@@ -1809,7 +1829,6 @@ document.addEventListener("DOMContentLoaded",()=>{
   document.getElementById("aptNext").addEventListener("click", () => moveActivity("next"));
 
   document.getElementById("btnRankContinue").addEventListener("click", finishExploration);
-  document.getElementById("btnMoreCareers").addEventListener("click", showMoreCareers);
   // A click on the dark area around the detailed view closes it.
   document.getElementById("careerDialog").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeCareer(); });
   // Left empty, so nothing from an earlier set of cards stays behind.

@@ -3,6 +3,7 @@
 // section 3. The conversation adapter only rewords what this file has chosen.
 
 import { ENGINE_VERSION } from "./vocabulary.mjs";
+import { CAREER_BY_ID } from "./careers.mjs";
 import { CLUSTERS } from "./taxonomy.mjs";
 import { answerFingerprint, tidy } from "./profile.mjs";
 import { compareBySeed, scoreClusters } from "./score-clusters.mjs";
@@ -10,8 +11,14 @@ import {
   AREA_LABELS, INTEREST_LABELS, MOTIVATION_LABELS, SUBJECT_LABELS,
 } from "./labels.mjs";
 import {
-  CORE_QUESTIONS, PROBES, aspirationQuestion, clarifyQuestion, contradictionQuestion, gapQuestion, leadInterest, reasonQuestion,
+  CORE_QUESTIONS, DISCOVERY_QUESTIONS, PROBES, aspirationQuestion, clarifyQuestion, contradictionQuestion, experimentQuestion, experimentFor,
+  futureQuestion, gapQuestion, goalQuestion, leadInterest, reasonQuestion, reflectQuestion, streamReasonQuestion, subjectQuestion,
 } from "./questions.mjs";
+import {
+  engagedWith, futureCoverage, mentionsPrestige, readCommitment, readDislikeReason, readFutureSelf, readReflection,
+  readStreamPreference, readStreamReasons, readSubjectViews, statesStreamPlan,
+} from "./discovery.mjs";
+import { tasksFromText } from "./tasks.mjs";
 import { MAX_ASPIRATIONS, KINDS, areasOf, aspiration, clarityOf, clearlyRejectsScience, describe, readAspirations } from "./aspirations.mjs";
 import { areasFromText, chosenOptions, isUnsure, isVague, optionsFromText, rejectsScience, signalsFromText } from "./signals.mjs";
 import { needsSupport } from "./safety.mjs";
@@ -20,7 +27,20 @@ import { summarise } from "./summary.mjs";
 
 export const MAX_QUESTIONS = 16;
 export const MAX_FOLLOW_UPS = 3; // besides the one question about a role model
-const ABOUT = 13;
+// Discovery questions (questions.mjs) are counted apart: they never add scoring evidence.
+export const MAX_DISCOVERY_FOLLOW_UPS = 5; // an experiment and its reflection count as one
+export const MAX_TOTAL = 20; // the conversation stays within about 15 to 20 questions
+const ABOUT = 13 + DISCOVERY_QUESTIONS.length;
+
+// The school subjects the scoring reads, and the Class 11 and 12 subjects they stand for.
+const SUBJECT_LINKS = {
+  maths: ["maths", "applied_maths"], physical_science: ["physics", "chemistry"], biology: ["biology", "biotechnology"],
+  computers: ["computer_science", "informatics_practices", "information_technology"],
+  social_science: ["history", "political_science", "geography", "sociology", "psychology"],
+  economics_money: ["economics", "accountancy", "business_studies", "entrepreneurship"],
+  languages: ["english"], art_music: ["fine_arts"], physical_education: ["physical_education"],
+};
+const SCIENCE_AREAS = ["engineering", "natural_sci", "health"];
 const CLEAR_INTEREST = 0.6; // needs at least two questions
 const MAX_TEXT = 600;
 
@@ -59,7 +79,19 @@ export function createInterview({ sessionId = "" } = {}) {
     aspirations: [],    // role models and imagined professions, kept apart from the evidence
     transcript: [],     // the student's own words, never scored or reported
     revising: false,
+    // Discovery evidence (discovery.mjs). Never scoring evidence, and never in the fingerprint.
+    discovery: {
+      stream: { status: "unknown", want: [], avoid: [], family: [], science: false, reasons: [], history: [], skipped: false },
+      subjects: {},       // Class 12 subject -> { views, reasons, questionIds }
+      tasks: [],          // { task, polarity, source: "stated", questionId, quote, readBy }
+      future: { environments: [], independence: null, leads: false, impact: [], industries: [], questionIds: [] },
+      goal: { commitment: null, describesTasks: null, attraction: null, tasks: [], careerId: null, clusterId: null },
+      experiments: [],    // { experimentId, clusterId, engaged, tasks, enjoyed, wouldRepeat, signal }
+      subjectNotes: [],   // { subject, reason, questionId }: why a subject is not enjoyed
+    },
   };
+  const scoredCount = () => state.answers.filter((a) => !a.discovery).length;
+  const wasAsked = (id) => state.asked.some((q) => q.id === id);
   const lastAnswer = () => state.answers.at(-1);
   const isAnswered = (id) => state.answers.some((a) => a.answersAs === id);
   const followUps = () => state.asked.filter((q) => q.isFollowUp && q.id !== "FU-ASPIRE");
@@ -125,7 +157,11 @@ export function createInterview({ sessionId = "" } = {}) {
 
     if (last.id === "Q09" && state.curious.length && !answer.textReason) {
       // Do not ask "why" twice about work the student has already explained.
-      const explained = new Set(state.aspirations.filter((a) => a.type === "profession" && a.qualities.length).map((a) => a.clusterId));
+      // Work already explained by the role-model follow-up or the "what would you do" question.
+      const explained = new Set([
+        ...state.aspirations.filter((a) => a.type === "profession" && (a.qualities.length || a.activities.length)).map((a) => a.clusterId),
+        ...(state.discovery.goal.describesTasks || state.discovery.goal.attraction ? [state.discovery.goal.clusterId ?? CAREER_AREA(state.discovery.goal.careerId)] : []),
+      ]);
       const weakest = state.curious.find((id) => !explained.has(id) && ranked.find((c) => c.clusterId === id).confidence !== "strong");
       if (weakest) return reasonQuestion(weakest);
     }
@@ -145,13 +181,93 @@ export function createInterview({ sessionId = "" } = {}) {
   }
 
   function choose() {
-    if (state.answers.length >= MAX_QUESTIONS) return null;
-    const followUp = chooseFollowUp();
-    // Never let a follow-up use up the space a core question needs.
+    const last = state.asked.at(-1);
+    if (last?.id === "DS-EXPERIMENT") return reflectQuestion(last.clusterId); // an activity is always followed by what the student made of it
     const coreLeft = CORE_QUESTIONS.filter((q) => !isAnswered(q.id)).length + (probeAsked() ? 0 : 1);
-    if (followUp && state.answers.length + 1 + coreLeft <= MAX_QUESTIONS) return followUp;
+    const discoveryLeft = DISCOVERY_QUESTIONS.filter((q) => !wasAsked(q.id) && !(q.id === "Q13" && state.discovery.stream.skipped)).length;
+    const followUp = scoredCount() < MAX_QUESTIONS ? chooseFollowUp() : null;
+    // Never let a follow-up use up the space a core question needs.
+    if (followUp && scoredCount() + 1 + coreLeft <= MAX_QUESTIONS && state.answers.length + 1 + coreLeft + discoveryLeft <= MAX_TOTAL) return followUp;
+    const extra = chooseDiscovery();
+    if (extra && state.answers.length + (extra.id === "DS-EXPERIMENT" ? 2 : 1) + coreLeft + discoveryLeft <= MAX_TOTAL) return extra;
     const next = CORE_QUESTIONS.find((q) => !isAnswered(q.id));
+    if (!next || next.id === "Q11") {
+      const plan = nextDiscovery();
+      if (plan) return plan;
+    }
+    if (scoredCount() >= MAX_QUESTIONS) return null;
     return (!next || next.id === "Q11") && !probeAsked() ? chooseProbe() : next ?? null;
+  }
+
+  // ---- Discovery: what to ask next, only when it is still missing ----
+
+  // Q13, then Q14. Q13 is skipped if the student has already said which stream they want.
+  function nextDiscovery() {
+    const stream = state.discovery.stream;
+    if (!wasAsked("Q13") && !stream.skipped) {
+      if (stream.status === "unknown" || stream.status === "undecided") return DISCOVERY_QUESTIONS[0];
+      stream.skipped = true;
+      if (!stream.reasons.length && !wasAsked("DS-STREAM-WHY")) return streamReasonQuestion(streamTarget());
+    }
+    return wasAsked("Q14") ? null : DISCOVERY_QUESTIONS[1];
+  }
+
+  const streamTarget = () => {
+    const { want, science, status } = state.discovery.stream;
+    return status === "confused" ? "SEVERAL" : want.length === 1 && !science ? want[0] : science && !want.length ? "SCIENCE" : "SEVERAL";
+  };
+
+  // Work the student said they might want themselves: a profession, or a role model's field.
+  function goalTarget() {
+    const own = state.aspirations.filter((a) => a.influence !== "family");
+    const job = own.find((a) => a.type === "profession" && (a.careerId || a.clusterId));
+    if (job) return { careerId: job.careerId ?? null, clusterId: job.clusterId ?? CAREER_AREA(job.careerId) };
+    const like = own.find((a) => a.type !== "profession" && a.similarWork === "yes" && a.field);
+    return like ? { careerId: null, clusterId: like.field } : null;
+  }
+
+  // A school subject they said was not for them, that now sounds interesting as a Class 11 subject.
+  function subjectConflict() {
+    const views = state.discovery.subjects;
+    for (const [subject, linked] of Object.entries(SUBJECT_LINKS)) {
+      if (valueOf("liking", subject) >= 0) continue;
+      const warmer = linked.find((id) => views[id]?.views.some((v) => ["like", "curious", "willing"].includes(v)));
+      if (warmer && !state.discovery.subjectNotes.some((n) => n.subject === warmer)) return warmer;
+    }
+    return null;
+  }
+
+  // An experiment only where the evidence is thin or two areas are close. Never in an area the student avoids.
+  function experimentTarget() {
+    const ranked = rankedClusters().filter((c) => !state.avoid.has(c.clusterId) && experimentFor(c.clusterId)
+      && !(rejectsScienceOverall() && SCIENCE_AREAS.includes(c.clusterId)));
+    const [a, b] = ranked;
+    if (!a) return null;
+    if (a.confidence !== "strong") return a.clusterId;
+    return b && a.fit - b.fit <= 5 ? b.clusterId : null;
+  }
+
+  function chooseDiscovery() {
+    const last = state.asked.at(-1);
+    if (!last || last.isFollowUp) return null; // never straight after an evidence follow-up
+    const used = state.asked.filter((q) => q.isDiscovery && q.id.startsWith("DS-") && q.id !== "DS-REFLECT").length;
+    if (used >= MAX_DISCOVERY_FOLLOW_UPS) return null;
+    const d = state.discovery;
+    if (last.id === "Q13" && ["decided", "leaning", "considering_science", "confused"].includes(d.stream.status) && !d.stream.reasons.length && !wasAsked("DS-STREAM-WHY")) {
+      return streamReasonQuestion(streamTarget());
+    }
+    // Only for a picture that is thin, never for a student who could not picture one: that would be pressure.
+    if (last.id === "Q07" && lastAnswer()?.quality === "useful" && futureCoverage(d.future) < 2 && !wasAsked("DS-FUTURE")) return futureQuestion();
+    if (last.id === "Q08" && !wasAsked("DS-GOAL")) { const target = goalTarget(); if (target) return goalQuestion(target); }
+    if (last.id === "Q14" && !wasAsked("DS-SUBJECT")) { const subject = subjectConflict(); if (subject) return subjectQuestion(subject); }
+    // Not for a student who has been unsure or brief most of the time: an activity would only add length.
+    const unsureAnswers = state.answers.filter((a) => ["unsure", "vague", "not_understood"].includes(a.quality)).length;
+    // Not after FU-GAP either: that question has already asked them to choose between their two closest areas.
+    if ((last.id.startsWith("Q10") || last.id === "Q11") && !wasAsked("DS-EXPERIMENT") && !wasAsked("FU-GAP") && state.answers.length >= 8 && unsureAnswers < state.answers.length / 2) {
+      const target = experimentTarget();
+      if (target) return experimentQuestion(target);
+    }
+    return null;
   }
   const probeAsked = () => state.asked.some((q) => q.id.startsWith("Q10"));
 
@@ -205,16 +321,22 @@ export function createInterview({ sessionId = "" } = {}) {
     const base = question.answersAs ?? question.id;
     let understood = areas.some((a) => a.family);
     if (base === "Q09" || base === "Q11") {
-      for (const { clusterId, positive } of areas.filter((a) => !a.family)) {
+      for (const { clusterId, positive, negative } of areas.filter((a) => !a.family)) {
+        if (base === "Q09" && negative) { understood = true; continue; } // "not a doctor" is never curiosity about health
         if (base === "Q09" && !state.curious.includes(clusterId)) state.curious.push(clusterId);
         if (base === "Q11" && !positive) state.avoid.add(clusterId);
         understood = true;
       }
       return { ids: [], understood }; // naming a job is curiosity, not proof of interest
     }
-    const ids = signalsFromText(question.textGroup, question.textValue, text)
+    const signals = signalsFromText(question.textGroup, question.textValue, text);
+    const ids = signals
       .map((s) => addEvidence(question, s.group, s.trait, s.value, { kind: "free_text", word: s.word, certainty: s.certainty }))
       .filter(Boolean);
+    // An interest the answer both claimed and rejected is an open contradiction, to be asked about.
+    for (const s of signals.filter((x) => x.mixed && x.group === "interest")) {
+      if (!state.contradictions.some((c) => c.trait === s.trait)) state.contradictions.push({ trait: s.trait, evidenceIds: evidenceOf("interest", s.trait).map((e) => e.id), status: "open" });
+    }
     return { ids, understood: understood || ids.length > 0 || state.scienceRejected && rejectsScience(text) };
   }
 
@@ -309,6 +431,7 @@ export function createInterview({ sessionId = "" } = {}) {
     const checked = interpretation !== undefined && typed && !selected ? validateInterpretation(interpretation, current, full) : null;
     // A concern raised by either check pauses the interview. Neither can clear the other's.
     if (needsSupport(typed) || checked?.value?.concern === true) return { type: "support" };
+    if (current.isDiscovery) return answerDiscovery(current, typed, checked?.ok ? checked.value : null, selected?.unsure === true, checked);
     if (checked?.ok) return answerInterpreted(current, typed, checked.value);
     const tapped = selected?.unsure === true ? [] : chosenOptions(current, selected);
     const unsure = selected?.unsure === true || (typed !== "" && isUnsure(typed));
@@ -330,6 +453,7 @@ export function createInterview({ sessionId = "" } = {}) {
     // After the general word lists, so a trait they already found is not counted twice.
     if (!aspires) evidenceIds.push(...worded.flatMap(({ option }) => applyOption(question, option, true)));
     if (question.id === "Q09" && unsure && !state.outlook) state.outlook = "not_clear";
+    if (typed) noteDiscovery(question, typed, null);
     if (typed) state.transcript.push({ questionId: question.id, text: typed, readBy: "rules", reason: checked ? checked.reason : null, evidenceIds });
     const quality = understood ? "useful"
       : unsure ? "unsure"
@@ -437,6 +561,7 @@ export function createInterview({ sessionId = "" } = {}) {
     const understood = evidenceIds.length > 0 || chosen.length > 0 || family.length > 0 || state.scienceRejected
       || (aspires && (state.aspirations.length > 0 || v.quality === "useful"));
     const quality = understood ? "useful" : v.quality;
+    noteDiscovery(question, typed, v);
     state.transcript.push({ questionId: question.id, text: typed, readBy: "ai", dropped: v.droppedCount, evidenceIds });
     state.answers.push({
       questionId: question.id, answersAs: id, topic: question.topic, quality,
@@ -448,6 +573,156 @@ export function createInterview({ sessionId = "" } = {}) {
     findContradictions();
     advance();
     return { type: "accepted", quality, readBy: "ai" };
+  }
+
+  // ---- Discovery answers (never scoring evidence) ----
+
+  // Task preferences, the future self and stream plans can come up in any answer.
+  function noteDiscovery(question, typed, v) {
+    const id = question.answersAs ?? question.id;
+    const by = v ? "ai" : "rules";
+    if (!question.private && !["Q12", "FU-ASPIRE"].includes(id)) noteTasks(question.id, typed, v?.tasks, by);
+    if (id === "Q07" || question.discovery === "future") noteFuture(question.id, readFutureSelf(typed), v?.future);
+    if (statesStreamPlan(typed) || (v?.streamPreference?.want?.length ?? 0) > 0) noteStream(mergeStream(readStreamPreference(typed), v?.streamPreference), question.id, by);
+  }
+
+  function noteTasks(questionId, typed, aiTasks, by) {
+    const rules = tasksFromText(typed);
+    const list = aiTasks ? [...aiTasks] : [];
+    for (const r of rules) {
+      const ai = list.find((t) => t.task === r.task);
+      if (!ai) list.push({ ...r, quote: r.word, readBy: "rules" });
+      else if (ai.polarity !== r.polarity && r.polarity !== "uncertain") ai.polarity = "uncertain"; // the two readings disagree
+    }
+    for (const t of list) {
+      if (state.discovery.tasks.some((x) => x.task === t.task && x.questionId === questionId)) continue;
+      state.discovery.tasks.push({ task: t.task, polarity: t.polarity, source: "stated", questionId, quote: t.quote ?? t.word ?? null, readBy: t.readBy ?? by });
+    }
+  }
+
+  function noteFuture(questionId, rules, ai) {
+    const f = state.discovery.future;
+    const union = (key) => [...new Set([...f[key], ...rules[key], ...(ai?.[key] ?? [])])];
+    Object.assign(f, {
+      environments: union("environments"), impact: union("impact"), industries: union("industries"),
+      independence: ai?.independence ?? rules.independence ?? f.independence,
+      leads: f.leads || rules.leads || ai?.leads === true,
+      questionIds: [...new Set([...f.questionIds, questionId])],
+    });
+  }
+
+  // The AI's reading of stream plans, cross-checked with the rules. A "no" from either is kept.
+  function mergeStream(rules, ai) {
+    if (!ai) return rules;
+    const avoid = [...new Set([...rules.avoid, ...(ai.avoid ?? [])])];
+    const family = [...new Set([...rules.family, ...(ai.family ?? [])])];
+    const want = [...new Set([...(ai.want ?? []), ...rules.want])].filter((s) => !avoid.includes(s));
+    return {
+      want, avoid, family, science: (ai.science === true || rules.science) && !avoid.includes("PCM"),
+      undecided: !want.length && (ai.undecided === true || rules.undecided), confused: ai.confused === true || rules.confused,
+      tentative: rules.tentative, reasons: rules.reasons,
+    };
+  }
+
+  function noteStream(read, questionId, by) {
+    const s = state.discovery.stream;
+    for (const x of read.avoid) if (!s.avoid.includes(x)) s.avoid.push(x);
+    for (const x of read.family) if (!s.family.includes(x)) s.family.push(x);
+    if (read.want.length || read.science) {
+      const before = s.want.join("+") + (s.science ? "+SCIENCE" : "");
+      const after = read.want.join("+") + (read.science ? "+SCIENCE" : "");
+      if (before && before !== after) {
+        // Their plans changed during the chat. The old reasons were about the old choice, so they move to the history.
+        s.history.push({ questionId, from: before, to: after, reasons: s.reasons });
+        s.reasons = [...read.reasons];
+      }
+      s.want = read.want.filter((x) => !s.avoid.includes(x));
+      s.science = read.science;
+      s.status = read.confused || s.want.length > 1 || (s.science && s.want.length) ? "confused"
+        : s.want.length === 1 ? (read.tentative ? "leaning" : "decided") : s.science ? "considering_science" : s.status;
+    } else if (read.undecided && s.status === "unknown") s.status = "undecided";
+    s.readBy = by;
+    return read.want.length > 0 || read.science || read.undecided || read.avoid.length > 0 || read.family.length > 0;
+  }
+
+  function answerDiscovery(question, typed, v, tappedUnsure, checked) {
+    const unsure = tappedUnsure || (typed !== "" && isUnsure(typed));
+    if (!typed && !unsure) return { type: "empty" };
+    const d = state.discovery;
+    const by = v ? "ai" : "rules";
+    let understood = false;
+    const kind = question.discovery;
+
+    if (kind === "stream" || kind === "stream_reason") {
+      const read = mergeStream(typed ? readStreamPreference(typed) : readStreamPreference(""), v?.streamPreference);
+      if (kind === "stream") understood = noteStream(unsure && !read.want.length ? { ...read, undecided: true } : read, question.id, by);
+      else if (read.want.length || read.avoid.length) noteStream(read, question.id, by);
+      const reasons = [...new Set([...(typed ? readStreamReasons(typed) : []), ...(v?.streamReasons ?? [])])];
+      for (const r of reasons) if (!d.stream.reasons.includes(r)) d.stream.reasons.push(r);
+      understood ||= reasons.length > 0;
+    }
+    if (kind === "subjects" || kind === "subject_clarify") {
+      const rules = readSubjectViews(typed, { bareMeans: kind === "subjects" ? "like" : null });
+      const views = v?.subjectViews?.length ? [...v.subjectViews, ...rules.filter((r) => !v.subjectViews.some((x) => x.subject === r.subject))] : rules;
+      for (const { subject, view, reason } of views) {
+        const entry = d.subjects[subject] ??= { views: [], reasons: [], questionIds: [] };
+        if (!entry.views.includes(view)) entry.views.push(view);
+        if (reason && !entry.reasons.includes(reason)) entry.reasons.push(reason);
+        if (!entry.questionIds.includes(question.id)) entry.questionIds.push(question.id);
+      }
+      understood = views.length > 0;
+      if (statesStreamPlan(typed)) noteStream(mergeStream(readStreamPreference(typed), v?.streamPreference), question.id, by);
+    }
+    if (kind === "subject_clarify") {
+      const reason = v?.dislikeReason ?? readDislikeReason(typed);
+      if (reason) { d.subjectNotes.push({ subject: question.subject, reason, questionId: question.id }); understood = true; }
+    }
+    if (kind === "future") understood = true;
+    if (kind === "goal") {
+      const before = d.tasks.length;
+      noteTasks(question.id, typed, v?.tasks, by);
+      const named = d.tasks.slice(before).filter((t) => t.polarity === "positive");
+      const prestige = mentionsPrestige(typed);
+      Object.assign(d.goal, {
+        careerId: question.careerId ?? null, clusterId: question.clusterId ?? null,
+        // Not answering is not the same as not knowing what the work involves.
+        tasks: named.map((t) => t.task), describesTasks: named.length > 0 ? true : typed && !unsure && !isVague(typed) ? false : null,
+        commitment: v?.commitment ?? readCommitment(typed),
+        attraction: v?.attraction ?? (named.length && prestige ? "mixed" : named.length ? "work" : prestige ? "prestige" : null),
+      });
+      understood = named.length > 0 || d.goal.attraction !== null;
+    }
+    if (kind === "experiment") {
+      const before = d.tasks.length;
+      noteTasks(question.id, typed, v?.tasks, by);
+      const engaged = engagedWith(typed) || (v?.quality === "useful");
+      d.experiments.push({ experimentId: question.experimentId, clusterId: question.clusterId, engaged, tasks: d.tasks.slice(before).filter((t) => t.polarity === "positive").map((t) => t.task), enjoyed: null, wouldRepeat: null, signal: "unclear" });
+      understood = engaged;
+    }
+    if (kind === "reflect") {
+      const rules = readReflection(typed);
+      const r = { enjoyed: v?.reflection?.enjoyed ?? rules.enjoyed, wouldRepeat: v?.reflection?.wouldRepeat ?? rules.wouldRepeat };
+      const record = d.experiments.find((e) => e.experimentId === question.experimentId);
+      if (record) {
+        Object.assign(record, r);
+        // One activity is a hint, never proof. "supports" needs enjoyment and no wish to stop.
+        record.signal = r.enjoyed === "yes" && r.wouldRepeat !== "no" && record.engaged ? "supports"
+          : r.enjoyed === "no" || r.wouldRepeat === "no" ? "against" : "unclear";
+      }
+      understood = r.enjoyed !== null || r.wouldRepeat !== null;
+    }
+    if (kind !== "goal" && kind !== "experiment" && typed) noteTasks(question.id, typed, v?.tasks, by);
+    if (kind === "future" && typed) noteFuture(question.id, readFutureSelf(typed), v?.future);
+
+    const quality = understood ? "useful" : unsure ? "unsure" : isVague(typed) ? "vague" : "not_understood";
+    if (typed) state.transcript.push({ questionId: question.id, text: typed, readBy: by, reason: checked && !checked.ok ? checked.reason : null, evidenceIds: [] });
+    state.answers.push({
+      questionId: question.id, answersAs: question.id, topic: question.topic, quality, options: [], evidenceIds: [], discovery: true,
+      private: d.stream.family.length > 0 && (kind === "stream" || kind === "stream_reason"),
+    });
+    state.revising = false;
+    advance();
+    return { type: "accepted", quality, ...(v ? { readBy: "ai" } : {}) };
   }
 
   // ---- Output ----
@@ -494,10 +769,21 @@ export function createInterview({ sessionId = "" } = {}) {
       contradictions: state.contradictions.map(({ trait, evidenceIds, status }) => ({ traitIds: [trait], evidenceIds, status })),
       evidence: state.evidence.map(({ sign, ...e }) => e),
       // Which options were tapped, as IDs. An answer without one records only how it was read.
-      answerIds: state.answers.flatMap((a) => (a.options.length
+      answerIds: state.answers.filter((a) => !a.discovery).flatMap((a) => (a.options.length
         ? a.options.map((o) => `${a.questionId}.${o.part}.${o.id}`) : [`${a.questionId}.${a.quality}`])).sort(),
       aptitude: { status: "not_started", formVersion: null, domains: {} },
+      discovery: { ...structuredClone(state.discovery), goalStatus: goalStatus(), outlook: state.outlook },
     };
+  }
+
+  // Whether the student has a specific goal, several, a broad direction, or none yet.
+  function goalStatus() {
+    const own = state.aspirations.filter((a) => a.influence !== "family");
+    const jobs = own.filter((a) => a.type === "profession" && (a.careerId || a.clusterId));
+    if (jobs.length > 1) return "multiple";
+    if (jobs.length === 1) return state.curious.filter((id) => id !== (jobs[0].clusterId ?? CAREER_AREA(jobs[0].careerId))).length > 1 ? "multiple" : "specific";
+    if (state.curious.length || own.some((a) => a.similarWork === "yes" || a.type === "profession")) return "broad";
+    return "none";
   }
 
   /** What the conversation adapter may know. Built only from engine labels. */
@@ -567,7 +853,7 @@ export function createInterview({ sessionId = "" } = {}) {
       return {
         profile: p,
         ruledOut: { clusterIds: [...state.avoid], careerIds: [], science: rejectsScienceOverall() },
-        summary: summarise(p, { answers: state.answers, outlook: state.outlook, avoid: [...state.avoid], contradictions: state.contradictions, hasFamilyView: state.family.length > 0 || p.aspirations.some((a) => a.influence === "family"),
+        summary: summarise(p, { answers: state.answers.filter((a) => !a.discovery), outlook: state.outlook, avoid: [...state.avoid], contradictions: state.contradictions, hasFamilyView: state.family.length > 0 || p.aspirations.some((a) => a.influence === "family"),
           excludedAspirations: excludedAspirations(p, rejectsScienceOverall()) }),
       };
     },
@@ -581,3 +867,5 @@ function isPhysicalVersusLife(a, b) {
   const life = ["health", "natural_sci"];
   return (physical.includes(a) && life.includes(b)) || (physical.includes(b) && life.includes(a));
 }
+
+const CAREER_AREA = (careerId) => CAREER_BY_ID.get(careerId)?.clusterId ?? null;

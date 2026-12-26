@@ -65,6 +65,7 @@ The page still loads the Firebase SDK and other assets from the internet.
 |---|---|
 | `GEMINI_API_KEY` | Required |
 | `GEMINI_MODEL` | Optional. Default `gemini-3.8-flash` |
+| `GEMINI_THINKING` | Optional. `low` (default) keeps replies at about 2–5 s; `off` for a model without a thinking setting |
 | `FIREBASE_PROJECT_ID` | Optional. Defaults to the project in `public/script.js` |
 | `CONVERSATION_LOCAL_NO_AUTH=1` | Local testing only. Lets the local test student use Gemini without signing in. It works only from this computer, to localhost, and never when `VERCEL_ENV` is `preview` or `production` |
 
@@ -76,6 +77,9 @@ The page still loads the Firebase SDK and other assets from the internet.
 2. Run `npm run dev` (or `npx vercel dev`).
 3. Open http://localhost:8010/?ai=on and continue as the test student. Without `?ai=on`, the test student uses the offline mock as before.
 4. Or run `node scripts/try-conversation.mjs` for a short synthetic conversation in the terminal.
+5. `node scripts/validate-gemini.mjs` checks about 30 of Gemini's readings against the engine's rules, with synthetic answers. It uses real quota, so it is not part of `npm test`.
+
+Gemini refuses a request deadline under 10 seconds, so the server sends none and cancels slow calls itself.
 
 Never bring back the deleted `api/gemini.js`, which let anyone spend the project's credit. Never call Gemini or put a key in browser code. Tests check both. The old `GEMINI_KEY`, `GEMINI_KEY_CAREERS` and `GEMINI_KEY_REPORT` settings in Vercel are unused.
 

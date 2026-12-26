@@ -132,7 +132,8 @@ const FAMILY_MEMBERS = "parents|father|mother|dad|mom|mum|papa|mummy|maa|family|
 const FAMILY_WANTS = new RegExp(`(?<! like (?:my )?)(?: |^)(?:${FAMILY_MEMBERS})(?: \\S+){0,3} (?:want|wants|wanted|expect\\S*|say|says|said|told|tell|force\\S*|chahte|chahti)(?: |$)`);
 const KNOWN_PERSON = new RegExp(` my (?:\\S+ )?(?:${FAMILY_MEMBERS}|teacher|sir|madam|maam|coach|neighbour|friend|tutor|principal) `);
 const FAMILY_PERSON = new RegExp(` my (?:\\S+ )?(?:${FAMILY_MEMBERS}) `);
-const WANTS_IT = ["want to be", "want to become", "become", "becoming", "dream*", "imagin*", "would like to be", "id like to be", "like to work", "wanna be", "want to work", "want to do", "aspire", "banna", "बनना", "i want", "pursue", "pursuing"];
+const WANTS_IT = ["want to be", "want to become", "become", "becoming", "dream*", "imagin*", "would like to be", "id like to be", "like to work", "wanna be", "want to work", "want to do", "aspire", "banna", "बनना", "i want", "pursue", "pursuing",
+  "karna chahta", "karna chahti", "banna chahta", "banna chahti", "chahta hoon", "chahti hoon", "banunga", "banungi"];
 const ADMIRES = ["admire*", "inspir*", "look up to", "respect", "role model", "hero", "idol", "fan of", "favourite", "favorite", "like how"];
 const PAST = ["used to", "earlier", "no longer", "not anymore", "anymore", "before", "as a child", "when i was", "pehle"];
 const THEM = ["his", "her", "their", "he", "she", "they", "him", "them"];
@@ -140,7 +141,8 @@ const LIKE_THEM = ["like him", "like her", "like them", "same as him", "same as 
 const NOT_LIKE_THEM = ["different path", "not his profession", "not her profession", "not the same", "dont want to act", "dont want that job", "own path"];
 const NOT = ["not", "dont", "doesnt", "didnt", "cant", "wont", "isnt", "never", "no", "hate", "dislike", "nahi", "nahin", "नहीं", "except", "without"];
 const NOBODY = /^(no|none|nobody|no one|nothing|nope|not really|no role model|koi nahi|कोई नहीं)( (one|in particular|particular|specific|as such|really|right now))*$/;
-const REJECTS_SCIENCE = ["dont want", "do not want", "hate", "dont like", "do not like", "nahi chahiye", "नहीं चाहिए"];
+const REJECTS_SCIENCE = ["dont want", "do not want", "hate", "dont like", "do not like", "nahi chahiye", "नहीं चाहिए",
+  "nahi leni", "nahi lena", "nahi lunga", "nahi lungi", "nahi karni", "नहीं लेनी"];
 
 // Professions the shared word list does not know. Kept here so Q09 and Q11 are unchanged.
 const MORE_JOBS = {
@@ -153,7 +155,11 @@ const MORE_JOBS = {
 const ALSO_CALLED = {
   software_developer: ["software engineer", "app developer", "programmer", "coder"], accountant: ["chartered accountant", "ca"],
   civil_servant: ["ias officer", "ias", "civil services"], physiotherapist: ["physio"], small_business_owner: ["shopkeeper"],
+  architect: ["architecture"], psychologist: ["psychology"], journalist: ["journalism"],
 };
+// Words that make a named profession one option among several, rather than a settled first choice.
+const ALTERNATIVE = ["or", "either", "between", "confused", "also", "maybe", "might", "ya", "ya phir", "ya toh", "shayad", "interests me", "options"];
+export const RANKS = Object.freeze(["only", "first", "alternative"]);
 const TITLES = CAREERS.flatMap((c) => [normalise(c.title).trim(), ...(ALSO_CALLED[c.id] ?? [])].map((words) => ({ id: c.id, clusterId: c.clusterId, words })))
   .sort((a, b) => b.words.length - a.words.length);
 
@@ -180,13 +186,17 @@ export function readAspirations(text, { explaining = false } = {}) {
   const add = (list, value) => { if (!list.includes(value)) list.push(value); };
 
   const readable = text.replace(/never (gives?|gave|giving) up/gi, "overcomes"); // praise, not a "no"
+  // "Mujhe designing aur technology dono pasand hain" is about liking things, across the whole sentence.
+  const plain = normalise(readable);
+  const likesOnly = /(pasand|accha lagta|acha lagta|achha lagta)/.test(plain) && !hasAny(plain, WANTS_IT);
   for (const { words, direction } of clauses(readable)) {
     if (hasAny(words, PAST)) continue; // "I used to want to be a doctor" is no longer the plan
     const wants = hasAny(words, WANTS_IT);
     const admires = hasAny(words, ADMIRES);
     const saysNo = hasAny(words, NOT);
     // "I don't want to be a doctor, engineer": the feeling carries over a plain list only.
-    const negative = saysNo || (direction === -1 && !wants && !admires && !/ (i|my|his|her|their) /.test(words));
+    // "Not an engineer, maybe a lawyer": a hedge starts a new thought, so the "no" stops there.
+    const negative = saysNo || (direction === -1 && !wants && !admires && !hasAny(words, ["maybe", "instead", "rather", "shayad"]) && !/ (i|my|his|her|their) /.test(words));
 
     if (hasAny(words, NOT_LIKE_THEM)) { found.similar = "no"; continue; }
     if (FAMILY_WANTS.test(words)) {
@@ -211,8 +221,9 @@ export function readAspirations(text, { explaining = false } = {}) {
     if (known && !negative) found.people.push({ figureId: null, known: true, family: FAMILY_PERSON.test(words), field: jobs[0]?.clusterId ?? null });
     else if (jobs.length && !figures.length) {
       if (negative) { if (wants) found.similar ??= "no"; }
-      else if (wants || (!explaining && !admires && !hasAny(words, ["love", "like", "enjoy", ...THEM]))) {
-        for (const job of jobs) found.professions.push({ ...job, influence: "own" });
+      else if (wants || (!explaining && !admires && !likesOnly && !hasAny(words, ["love", "like", "enjoy", "pasand", "accha lagta", "acha lagta", ...THEM]))) {
+        const hedged = jobs.length > 1 || hasAny(words, ALTERNATIVE);
+        for (const job of jobs) found.professions.push({ ...job, influence: "own", wanted: wants && !hedged, hedged });
       } else if (admires && !explaining && !hasAny(words, THEM)) {
         found.people.push({ figureId: null, known: false, family: false, field: jobs[0].clusterId });
       }
@@ -220,7 +231,7 @@ export function readAspirations(text, { explaining = false } = {}) {
     if (wants && !negative && !jobs.length && !figures.length && !known && !likeThem && !explaining) found.unknownWork = true;
     if (negative) continue;
     // A quality is something about the role model. "I love coding" is about the student instead.
-    const own = / i (?:\S+ )?(?:love|like|enjoy) /.test(words) && !admires && !figures.length && !known && !hasAny(words, THEM);
+    const own = (/ i (?:\S+ )?(?:love|like|enjoy) /.test(words) || likesOnly) && !admires && !figures.length && !known && !hasAny(words, THEM);
     if (!own && (explaining || admires || found.people.length || hasAny(words, THEM))) {
       for (const id of QUALITY_IDS) if (hasAny(words, QUALITIES[id].words)) add(found.qualities, id);
     }
@@ -228,17 +239,37 @@ export function readAspirations(text, { explaining = false } = {}) {
       for (const s of signalsFromText("interest", 1, words)) if (s.value > 0) add(found.activities, s.trait);
     }
   }
+  rankProfessions(found.professions, normalise(text));
   return found;
+}
+
+// Several professions in one answer are kept as separate aspirations, never narrowed to one.
+//   only         the one profession they named
+//   first        one they clearly want, named alongside others they mention more loosely
+//   alternative  one of several options ("engineer or lawyer", "confused between ...")
+function rankProfessions(professions, plain) {
+  const own = professions.filter((p) => p.influence !== "family");
+  const wanted = own.filter((p) => p.wanted);
+  for (const p of own) {
+    p.rank = own.length === 1 && !hasAny(plain, ["or", "either", "between", "confused"]) ? "only"
+      : wanted.length === 1 && own.length > 1 && p === wanted[0] ? "first" : "alternative";
+  }
+  for (const p of professions) { delete p.wanted; delete p.hedged; }
 }
 
 function jobsIn(words) {
   const titled = TITLES.filter((c) => new RegExp(` ${c.words}s? `).test(words))
     .filter((c, i, all) => !all.some((o, j) => j < i && o.words.includes(c.words)));
-  const areas = new Set(areasFromText(words).map((a) => a.clusterId));
-  for (const [id, list] of Object.entries(MORE_JOBS)) if (hasAny(words, list)) areas.add(id);
-  // A full job title is more exact than the general word list, so it is used alone.
-  if (titled.length) return titled.slice(0, 2).map((c) => ({ careerId: c.id, clusterId: c.clusterId }));
-  return [...areas].slice(0, 2).map((clusterId) => ({ careerId: null, clusterId }));
+  // A full job title is more exact than the general word list. Words already inside a title
+  // ("engineer" in "software engineer") do not count again, but other work named beside it does.
+  let rest = words;
+  for (const t of titled) rest = rest.replace(new RegExp(` ${t.words}s? `, "g"), " ");
+  const areas = new Set(areasFromText(rest).map((a) => a.clusterId));
+  for (const [id, list] of Object.entries(MORE_JOBS)) if (hasAny(rest, list)) areas.add(id);
+  return [
+    ...titled.map((c) => ({ careerId: c.id, clusterId: c.clusterId })),
+    ...[...areas].filter((id) => !titled.some((t) => t.clusterId === id)).map((clusterId) => ({ careerId: null, clusterId })),
+  ].slice(0, MAX_ASPIRATIONS);
 }
 
 // ---- The structured record ----
@@ -247,7 +278,7 @@ function jobsIn(words) {
 export function aspiration(values) {
   return {
     type: "person", figureId: null, field: null, clusterId: null, careerId: null, influence: "own",
-    qualities: [], activities: [], similarWork: null, ...values,
+    qualities: [], activities: [], similarWork: null, rank: null, ...values,
   };
 }
 
@@ -299,6 +330,7 @@ export function readStored(list) {
       influence: a.influence,
       qualities: ids(a.qualities, QUALITY_IDS), activities: ids(a.activities, INTERESTS),
       similarWork: SIMILAR_WORK.includes(a.similarWork) ? a.similarWork : null,
+      rank: a.type === "profession" && RANKS.includes(a.rank) ? a.rank : null,
     })];
   });
 }

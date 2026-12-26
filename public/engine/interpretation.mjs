@@ -10,9 +10,15 @@
 import { AVOID_CONDITIONS, INTERESTS, MOTIVATIONS, SUBJECTS, WORK_STYLES } from "./vocabulary.mjs";
 import { CLUSTER_IDS } from "./taxonomy.mjs";
 import { STRENGTH_LABELS } from "./labels.mjs";
-import { FIGURES, INFLUENCES, QUALITY_IDS, SIMILAR_WORK } from "./aspirations.mjs";
+import { FIGURES, INFLUENCES, QUALITY_IDS, RANKS, SIMILAR_WORK } from "./aspirations.mjs";
 import { CAREER_BY_ID } from "./careers.mjs";
-import { CORE_QUESTIONS, PROBES, aspirationQuestion, clarifyQuestion, contradictionQuestion, gapQuestion, reasonQuestion } from "./questions.mjs";
+import {
+  CORE_QUESTIONS, DISCOVERY_QUESTIONS, PROBES, aspirationQuestion, clarifyQuestion, contradictionQuestion, experimentFor, experimentQuestion,
+  futureQuestion, gapQuestion, goalQuestion, reasonQuestion, reflectQuestion, streamReasonQuestion, subjectQuestion,
+} from "./questions.mjs";
+import { TASK_IDS } from "./tasks.mjs";
+import { CLASS12_SUBJECTS, STREAM_IDS } from "./pathways.mjs";
+import { DISLIKE_REASONS, STREAM_REASONS, SUBJECT_VIEWS } from "./discovery.mjs";
 
 export const MAX_ANSWER = 1500;  // characters sent for interpretation
 const MAX_EVIDENCE = 12;
@@ -26,6 +32,12 @@ const LIFESTYLE = { location: ["near_home", "open_to_move"], hours: ["regular", 
 const OUTLOOKS = ["clear", "some_ideas", "not_clear"];
 const RESOLVES = ["enjoys", "mixed", "avoids"];
 const KINDS = ["person", "known_person", "profession"];
+const TASK_POLARITY = ["positive", "negative", "uncertain"];
+const SUBJECT_IDS = Object.keys(CLASS12_SUBJECTS);
+const ENVIRONMENTS = ["office", "outdoors", "lab", "hospital", "studio", "school", "home", "courtroom", "workshop", "shop"];
+const IMPACTS = ["help_people", "society", "create", "money", "knowledge"];
+const FEELINGS = ["yes", "no", "mixed"];
+const REPEAT = ["yes", "no", "unsure"];
 
 /** The JSON schema the model is asked to follow. Every list is closed. */
 export function interpretationSchema() {
@@ -61,12 +73,30 @@ export function interpretationSchema() {
         properties: {
           type: ids(KINDS), figureId: ids(Object.keys(FIGURES)), field: ids(CLUSTER_IDS), careerId: ids([...CAREER_BY_ID.keys()]),
           area: ids(CLUSTER_IDS), influence: ids(INFLUENCES), qualities: list(ids(QUALITY_IDS)), similarWork: ids(SIMILAR_WORK),
+          rank: { ...ids(RANKS), description: "only, first (clearly wanted alongside looser options) or alternative (one of several)" },
         },
         required: ["type", "influence"],
       }),
       admired: list(ids(QUALITY_IDS)),
       similarWork: ids(SIMILAR_WORK),
       influence: ids(INFLUENCES),
+      // Discovery: never scored (discovery.mjs).
+      tasks: list({ type: "object", properties: { task: ids(TASK_IDS), polarity: ids(TASK_POLARITY), quote: { type: "string" } }, required: ["task", "polarity", "quote"] }),
+      streamPreference: { type: "object", properties: {
+        want: list(ids(STREAM_IDS)), avoid: list(ids(STREAM_IDS)), family: list(ids([...STREAM_IDS, "SCIENCE"])),
+        science: { type: "boolean", description: "true if they want Science without saying PCM or PCB" },
+        undecided: { type: "boolean" }, confused: { type: "boolean" },
+      } },
+      streamReasons: list(ids(Object.keys(STREAM_REASONS))),
+      subjectViews: list({ type: "object", properties: { subject: ids(SUBJECT_IDS), view: ids(SUBJECT_VIEWS), reason: ids(Object.keys(DISLIKE_REASONS)) }, required: ["subject", "view"] }),
+      dislikeReason: ids(Object.keys(DISLIKE_REASONS)),
+      future: { type: "object", properties: {
+        environments: list(ids(ENVIRONMENTS)), independence: ids(["own", "team"]), leads: { type: "boolean" },
+        impact: list(ids(IMPACTS)), industries: list(ids(CLUSTER_IDS)),
+      } },
+      reflection: { type: "object", properties: { enjoyed: ids(FEELINGS), wouldRepeat: ids(REPEAT) } },
+      commitment: ids(["committed", "exploring"]),
+      attraction: ids(["work", "prestige", "mixed"]),
     },
     required: ["quality", "concern", "evidence"],
   };
@@ -103,6 +133,15 @@ export function allowedFor(question) {
     outlook: id === "Q09",
     contradiction: question.id === "FU-CONTRA",
     aspirations: question.id === "Q12" ? "list" : question.id === "FU-ASPIRE" ? "follow_up" : null,
+    // Discovery fields. Tasks can come from any answer except private ones and role models.
+    tasks: !question.private && !["Q12", "FU-ASPIRE"].includes(id),
+    stream: ["Q13", "Q14", "DS-STREAM-WHY"].includes(id),
+    streamReasons: ["Q13", "DS-STREAM-WHY"].includes(id),
+    subjects: ["Q14", "DS-SUBJECT"].includes(id),
+    dislikeReason: id === "DS-SUBJECT",
+    future: id === "Q07" || id === "DS-FUTURE",
+    reflection: id === "DS-REFLECT",
+    goal: id === "DS-GOAL",
   };
 }
 
@@ -120,6 +159,14 @@ export function instructionsFor(question) {
   if (a.contradiction) lines.push(`contradiction: how they really feel about "${question.trait}" (enjoys, mixed or avoids)`);
   if (a.aspirations === "list") lines.push("aspirations: people who inspire them and professions they imagine, with influence (own, shared, family or unknown)");
   if (a.aspirations === "follow_up") lines.push("admired: qualities they admire; similarWork; influence");
+  if (a.tasks) lines.push("tasks: kinds of work they say they enjoy (positive), dislike (negative) or are unsure about, each with a quote");
+  if (a.stream) lines.push("streamPreference: streams they want or avoid themselves; streams a family member wants go in family; science if they say Science without PCM or PCB");
+  if (a.streamReasons) lines.push("streamReasons: why they lean towards a stream");
+  if (a.subjects) lines.push("subjectViews: Class 11 and 12 subjects they like, dislike, are curious about, find difficult or are willing to take, with the reason for a dislike");
+  if (a.dislikeReason) lines.push("dislikeReason: whether they dislike the subject itself (genuine) or exams, difficulty, confidence, exposure or teaching");
+  if (a.future) lines.push("future: where they work, independence, whether they lead, the impact they want and industries");
+  if (a.reflection) lines.push("reflection: whether they enjoyed the activity and would like to do it often");
+  if (a.goal) lines.push("tasks they picture in that work; commitment (committed or exploring); attraction (work, prestige or mixed)");
   lines.push("areas with owner \"family\" if a family member wants something for them");
   return lines;
 }
@@ -130,7 +177,7 @@ export function instructionsFor(question) {
  */
 export function questionFor(ref = {}) {
   const id = String(ref.id ?? "");
-  const known = [...CORE_QUESTIONS, ...PROBES].find((q) => q.id === id);
+  const known = [...CORE_QUESTIONS, ...PROBES, ...DISCOVERY_QUESTIONS].find((q) => q.id === id);
   if (known) return known;
   const clarified = /^FU-CLARIFY-(.+)$/.exec(id);
   if (clarified) {
@@ -142,13 +189,19 @@ export function questionFor(ref = {}) {
   if (id === "FU-REASON" && isArea(ref.clusterId)) return reasonQuestion(ref.clusterId);
   if (id === "FU-GAP" && isArea(ref.clusterA) && isArea(ref.clusterB)) return gapQuestion(ref.clusterA, ref.clusterB);
   if (id === "FU-ASPIRE") return aspirationQuestion([]);
+  if (id === "DS-STREAM-WHY" && [...STREAM_IDS, "SCIENCE", "SEVERAL"].includes(ref.stream)) return streamReasonQuestion(ref.stream);
+  if (id === "DS-FUTURE") return futureQuestion();
+  if (id === "DS-GOAL") return goalQuestion({ careerId: CAREER_BY_ID.has(ref.careerId) ? ref.careerId : null, clusterId: isArea(ref.clusterId) ? ref.clusterId : null });
+  if (id === "DS-SUBJECT" && Object.hasOwn(CLASS12_SUBJECTS, ref.subject ?? "")) return subjectQuestion(ref.subject);
+  if (id === "DS-EXPERIMENT" && isArea(ref.clusterId) && experimentFor(ref.clusterId)) return experimentQuestion(ref.clusterId);
+  if (id === "DS-REFLECT" && isArea(ref.clusterId) && experimentFor(ref.clusterId)) return reflectQuestion(ref.clusterId);
   return null;
 }
 
 /** The reference for a question: its ID and the engine IDs it was built from. */
 export function questionRef(question) {
   const ref = { id: question.id };
-  for (const key of ["trait", "clusterId", "clusterA", "clusterB"]) if (question[key]) ref[key] = question[key];
+  for (const key of ["trait", "clusterId", "clusterA", "clusterB", "stream", "subject", "careerId"]) if (question[key]) ref[key] = question[key];
   return ref;
 }
 
@@ -220,6 +273,7 @@ export function validateInterpretation(raw, question, answer) {
       qualities: [...new Set(array(a.qualities).filter((q) => QUALITY_IDS.includes(q)))],
       activities: [],
       similarWork: a.type === "profession" ? null : pick(a.similarWork, SIMILAR_WORK) ?? null,
+      rank: a.type === "profession" ? pick(a.rank, RANKS) ?? null : null,
     }));
   }
   if (allowed.aspirations === "follow_up") {
@@ -227,6 +281,39 @@ export function validateInterpretation(raw, question, answer) {
     value.similarWork = pick(reply.similarWork, SIMILAR_WORK);
     value.influence = pick(reply.influence, INFLUENCES);
   }
+  const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+  const only = (list, allowedIds, max = 8) => [...new Set(array(list).filter((x) => allowedIds.includes(x)))].slice(0, max);
+  if (allowed.tasks) {
+    value.tasks = [];
+    for (const t of array(reply.tasks).slice(0, 8)) {
+      const quote = typeof t?.quote === "string" ? t.quote.trim() : "";
+      if (!keep(TASK_IDS.includes(t?.task) && TASK_POLARITY.includes(t?.polarity) && quote && said.includes(normal(quote)), "task")) continue;
+      if (!value.tasks.some((x) => x.task === t.task)) value.tasks.push({ task: t.task, polarity: t.polarity, quote: quote.split(/\s+/).slice(0, MAX_QUOTE_WORDS).join(" "), readBy: "ai" });
+    }
+  }
+  if (allowed.stream && reply.streamPreference) {
+    const p = obj(reply.streamPreference);
+    const avoid = only(p.avoid, STREAM_IDS, 4);
+    value.streamPreference = {
+      want: only(p.want, STREAM_IDS, 4).filter((x) => !avoid.includes(x)), avoid, family: only(p.family, [...STREAM_IDS, "SCIENCE"], 5),
+      science: p.science === true, undecided: p.undecided === true, confused: p.confused === true,
+    };
+  }
+  if (allowed.streamReasons) value.streamReasons = only(reply.streamReasons, Object.keys(STREAM_REASONS));
+  if (allowed.subjects) {
+    value.subjectViews = array(reply.subjectViews).filter((x) => SUBJECT_IDS.includes(x?.subject) && SUBJECT_VIEWS.includes(x?.view)).slice(0, 12)
+      .map((x) => ({ subject: x.subject, view: x.view, reason: Object.hasOwn(DISLIKE_REASONS, x.reason ?? "") ? x.reason : null }));
+  }
+  if (allowed.dislikeReason) value.dislikeReason = pick(reply.dislikeReason, Object.keys(DISLIKE_REASONS));
+  if (allowed.future && reply.future) {
+    const f = obj(reply.future);
+    value.future = { environments: only(f.environments, ENVIRONMENTS), independence: pick(f.independence, ["own", "team"]) ?? null, leads: f.leads === true, impact: only(f.impact, IMPACTS), industries: only(f.industries, CLUSTER_IDS, 4) };
+  }
+  if (allowed.reflection && reply.reflection) {
+    const r = obj(reply.reflection);
+    value.reflection = { enjoyed: pick(r.enjoyed, FEELINGS) ?? null, wouldRepeat: pick(r.wouldRepeat, REPEAT) ?? null };
+  }
+  if (allowed.goal) { value.commitment = pick(reply.commitment, ["committed", "exploring"]); value.attraction = pick(reply.attraction, ["work", "prestige", "mixed"]); }
   value.droppedCount = dropped.length;
   return { ok: true, value };
 }

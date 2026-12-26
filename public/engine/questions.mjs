@@ -12,6 +12,8 @@
 import { AREA_LABELS, CONDITION_LABELS, INTEREST_LABELS, STYLE_LABELS, SUBJECT_LABELS } from "./labels.mjs";
 import { CLUSTERS } from "./taxonomy.mjs";
 import { KINDS, QUALITIES, describe, qualitiesFor } from "./aspirations.mjs";
+import { CAREER_BY_ID } from "./careers.mjs";
+import { CLASS12_SUBJECTS, STREAM_LABELS } from "./pathways.mjs";
 
 const interest = (trait, value) => ["interest", trait, value];
 const motive = (trait, value = 1) => ["motivation", trait, value];
@@ -179,7 +181,8 @@ export const CORE_QUESTIONS = deepFreeze([
   },
   {
     id: "Q07", topic: "work style and future life",
-    text: "Picture a working day you would really enjoy. What would you be doing, where would you be, and who would be around you?",
+    // Future self: asked during the main conversation, not as a separate exercise.
+    text: "Imagine yourself at about 25, in work you really enjoy. What does a typical working day look like: what are you doing, where are you, and who is around you?",
     thanks: "That gives me a clearer picture.",
     parts: [
       pair("hands_on"), pair("people"), pair("open_ended"), pair("outdoors"),
@@ -388,6 +391,95 @@ export function gapQuestion(clusterA, clusterB) {
     thanks: "That helps me tell them apart.",
     parts: [{ key: "pick", max: 1, options: [side("a", clusterA), side("b", clusterB), opt("several", "Both equally"), none("neither", "Neither")] }],
   };
+}
+
+// ---- Discovery: never scored ----
+// These questions build the picture the stream decision and the career ranking need: plans,
+// Class 11 subjects, the future self, the work behind a job title, and short career experiments.
+// Their answers never become scoring evidence (see discovery.mjs), so they cannot change a fit.
+// They are always shown in the engine's own words (`fixedWording`), because they name streams,
+// subjects or an activity that must stay exactly as written.
+
+const discovery = (id, kind, topic, text, thanks, extra = {}) => ({
+  id, discovery: kind, topic, text, thanks, isDiscovery: true, fixedWording: true, parts: [], ...extra,
+});
+
+export const DISCOVERY_QUESTIONS = deepFreeze([
+  discovery("Q13", "stream", "stream plans",
+    "Have you already thought about which stream you would like to choose after Class 10?",
+    "Thanks. It is fine to be sure, unsure or somewhere in between."),
+  // The page shows the four usual combinations (pathways.mjs) next to this question.
+  discovery("Q14", "subjects", "Class 11 and 12 subjects",
+    "Here is what each stream usually studies in Class 11 and 12. Which of these subjects would you enjoy, which would you rather not take, and are any you are curious about?",
+    "Thank you. That tells me a lot about what you would enjoy studying.", { info: "combinations" }),
+]);
+
+/** Why the student leans towards the stream, or streams, they named. */
+export function streamReasonQuestion(stream) {
+  const name = stream === "SCIENCE" ? "Science" : stream === "SEVERAL" ? null : STREAM_LABELS[stream];
+  return discovery("DS-STREAM-WHY", "stream_reason", "why that stream",
+    name ? `What makes you lean towards ${name}?` : "What draws you to each of the streams you are thinking about?",
+    "Knowing why helps me a lot.", { stream });
+}
+
+/** Asked when the student's picture of their future working day left out what matters most. */
+export function futureQuestion() {
+  return discovery("DS-FUTURE", "future", "your future working life",
+    "In that working day, what would you be responsible for, and what difference would you like your work to make?",
+    "That is a clear picture of the life you want.");
+}
+
+/** Task over title: what the student imagines doing in the work they named. */
+export function goalQuestion({ careerId = null, clusterId = null } = {}) {
+  const title = CAREER_BY_ID.get(careerId)?.title.toLowerCase() ?? (clusterId ? AREA_LABELS[clusterId].toLowerCase() : "the work you mentioned");
+  return discovery("DS-GOAL", "goal", "the work behind the title",
+    `You mentioned ${careerId || clusterId ? `${title} as work you might want` : title}. What do you picture yourself actually doing on a normal day in that work, and which parts would you enjoy most?`,
+    "Thanks. What you would actually do matters more than the job title.", { careerId, clusterId });
+}
+
+/** When a subject the student said was not for them now sounds interesting. */
+export function subjectQuestion(subject) {
+  return discovery("DS-SUBJECT", "subject_clarify", "a subject you had mixed feelings about",
+    `Earlier ${CLASS12_SUBJECTS[subject]} did not sound like your subject, but now parts of it seem to interest you. Is it the subject itself you do not enjoy, or things like exams, marks or how it is taught?`,
+    "That difference really matters, thank you.", { subject });
+}
+
+// Short activities that let a student try a kind of work during the chat. One activity is
+// never proof of anything: what they make of it is recorded as experiment evidence only.
+export const EXPERIMENTS = deepFreeze({
+  launch: { clusters: ["business", "finance"], tasks: ["organising", "communicating", "leading", "analysing"],
+    text: "Let us try a quick activity. Imagine you have Rs 50,000 to launch a product for students. What would you create, and how would you get students to buy it?" },
+  app: { clusters: ["tech_data"], tasks: ["technology", "problem_solving", "designing"],
+    text: "Let us try a quick activity. Imagine you could design an app that fixes a problem students face every day. What would it do, and how would it work?" },
+  teach: { clusters: ["humanities"], tasks: ["teaching", "communicating", "helping"],
+    text: "Let us try a quick activity. Pick something you understand well and explain it in a few lines as if you were teaching a younger student. How would you explain it?" },
+  redesign: { clusters: ["design"], tasks: ["designing", "problem_solving"],
+    text: "Let us try a quick activity. Imagine you are redesigning your school timetable app or notice board. What would you change, and why?" },
+  investigate: { clusters: ["natural_sci"], tasks: ["experimenting", "researching", "analysing"],
+    text: "Let us try a quick activity. Imagine you notice that plants near one window grow much faster than the rest. How would you find out why?" },
+  build: { clusters: ["engineering", "skilled"], tasks: ["building", "problem_solving", "designing"],
+    text: "Let us try a quick activity. Your school water tank overflows every morning and wastes water. How would you design something simple to stop it?" },
+  care: { clusters: ["health"], tasks: ["helping", "problem_solving", "researching"],
+    text: "Let us try a quick activity. A younger student hurts their knee during a game and is scared. What would you do first, and what would you want to understand about the injury?" },
+  agree: { clusters: ["law_policy"], tasks: ["communicating", "analysing", "leading"],
+    text: "Let us try a quick activity. Your class must agree on one new school rule, and half the class disagrees with the other half. How would you help them reach a fair decision?" },
+  broadcast: { clusters: ["media"], tasks: ["communicating", "performing"],
+    text: "Let us try a quick activity. You have two minutes on the school radio to get everyone excited about a cleanliness drive. What would you say, and how would you say it?" },
+  coach: { clusters: ["sport"], tasks: ["teaching", "organising", "helping"],
+    text: "Let us try a quick activity. A friend wants to get fitter for sports day in four weeks. What plan would you make for them?" },
+});
+export const experimentFor = (clusterId) => Object.keys(EXPERIMENTS).find((id) => EXPERIMENTS[id].clusters.includes(clusterId)) ?? null;
+
+export function experimentQuestion(clusterId) {
+  const id = experimentFor(clusterId);
+  return discovery("DS-EXPERIMENT", "experiment", "a quick career activity", EXPERIMENTS[id].text,
+    "Thanks for giving that a go.", { clusterId, experimentId: id });
+}
+
+export function reflectQuestion(clusterId) {
+  return discovery("DS-REFLECT", "reflect", "what the activity showed you",
+    "How did that feel: which part did you enjoy, which part felt like hard work, and would you like to do things like that often?",
+    "Thank you. Noticing that is really useful.", { clusterId, experimentId: experimentFor(clusterId) });
 }
 
 function capital(text) {

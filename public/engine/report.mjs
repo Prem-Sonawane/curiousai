@@ -1,34 +1,44 @@
-// Builds the student's two-page report from structured evidence and local content. No AI, no
-// network, no hidden scores, and nothing the student typed. The same answers and choices always
-// give the same report.
+// Builds the student's Career Intelligence Report from structured evidence and local content. No
+// AI, no network, no hidden scores, and nothing the student typed. The same answers and choices
+// always give the same report.
 //
-// The screen and the PDF are both drawn from the object returned here, so they match.
-//   report = { brand, title, intro, disclaimer, pages: [first, second] }
-//   first  = { title, verdict, aptitude, charts: [donut, radar, bars] }
-//   second = { title, profile, aspirations or null, careers, steps }
-//   item   = { id, text }: the ID says which evidence the sentence came from
+// The screen and the PDF are both drawn from the object returned here, so they match:
+//   report  = { brand, title, intro, disclaimer, pages: [page] }
+//   page    = { title, sections: [section] }
+//   section = { kind, id, title, ... } with kind one of:
+//     "groups"  { intro, groups: [{ label, items: [item] }] }
+//     "verdict" the one recommended stream (stream-decision.mjs)
+//     "charts"  { charts: [donut, radar, bars] }      "aptitude" the reasoning activity
+//     "careers" { chosen, aligned, explore }          "steps"    { intro, items: [{ title, text }] }
+//   item    = { id, text }: the ID says which evidence the sentence came from
 // reportText() lists every field that is shown, in reading order.
+//
+// The ten parts: student overview, final stream recommendation, why this stream, subject
+// combination, career cards, exploration insights, degree and eligibility roadmap, skills,
+// alternatives and next steps.
 //
 // Never included: name, phone, email, city, account ID, family expectations or typed words. A role
 // model appears only if they are a public figure on the fixed list in aspirations.mjs.
 
 import { APTITUDES } from "./vocabulary.mjs";
-import { CLUSTERS, STREAM_SUBJECT_WEIGHTS } from "./taxonomy.mjs";
-import { CAREER_BY_ID } from "./careers.mjs";
-import { FIGURES, QUALITIES, clarityOf, describe } from "./aspirations.mjs";
-import { CAREER_CONTENT } from "./career-content.mjs";
-import { AREA_LABELS, CONDITION_LABELS, INTEREST_LABELS, MOTIVATION_LABELS, STRENGTH_LABELS, STYLE_LABELS, SUBJECT_LABELS } from "./labels.mjs";
-import { CORE_QUESTIONS, PROBES } from "./questions.mjs";
+import { CLUSTERS } from "./taxonomy.mjs";
+import { QUALITIES, clarityOf, describe } from "./aspirations.mjs";
+import { AREA_LABELS, CONDITION_LABELS, INTEREST_LABELS, MOTIVATION_LABELS, STRENGTH_LABELS, STYLE_LABELS } from "./labels.mjs";
 import { MIN_APTITUDE_ANSWERS, answerFingerprint, toEngineInput } from "./profile.mjs";
 import { scoreClusters } from "./score-clusters.mjs";
 import { EXPLORING_BELOW, LEANING_FROM } from "./score-streams.mjs";
 import { isScienceCareer } from "./select-cards.mjs";
-import { areaEvidence, buildExploration } from "./exploration.mjs";
-import { RANK_COUNT } from "./ranking.mjs";
-import { DIRECTION_NAMES, DIRECTION_RULES, recommendStudyDirection } from "./study-direction.mjs";
+import { ACCESS_TEXT, CLASS12_SUBJECTS, COMBINATION_NOTE, DEGREES, STREAM_IDS, STREAM_LABELS, degreeAccess } from "./pathways.mjs";
+import { LIBRARY_BY_ID, PICK_COUNT, streamAccess } from "./career-library.mjs";
+import { analysePicks, matchCareers, taskProfile } from "./career-match.mjs";
+import { decideStream } from "./stream-decision.mjs";
+import { MATCH_LABELS, matchText } from "./library-cards.mjs";
+import { TASKS } from "./tasks.mjs";
+import { DISLIKE_REASONS } from "./discovery.mjs";
+import { EXPERIMENTS } from "./questions.mjs";
 
 export const REPORT_TITLE = "Your Career Intelligence Report";
-export const DISCLAIMER = "This report is designed to help you explore options. Your interests can grow and change over time.";
+export const DISCLAIMER = "This report is designed to help you explore options and talk them through with a parent, teacher or counsellor. Degree rules change: always check the current official bulletin and your school's subject list. Your interests can grow and change over time.";
 export const REASONING_NOTE = "This activity measures performance on a small set of reasoning questions. It is not an IQ test or a measure of your overall ability. Use it as one supporting signal while exploring careers.";
 export const REASONING_LABELS = Object.freeze({
   quantitative: "Quantitative reasoning",
@@ -42,48 +52,58 @@ export const REASONING_LABELS = Object.freeze({
 export const REASONING_SHORT = Object.freeze({
   quantitative: "Quantitative", logical: "Logical", verbal: "Verbal", spatial: "Visual", scientific: "Scientific", practical: "Practical",
 });
+export const CONFIDENCE_BADGES = Object.freeze({ high: "HIGH CONFIDENCE", medium: "MEDIUM CONFIDENCE", low: "LOW CONFIDENCE: DISCUSS FURTHER" });
+const CONFIDENCE_MEANING = {
+  high: "Your interests, subjects, the work you enjoy and your career choices point the same way.",
+  medium: "There is real support for this, and a few things are still worth checking.",
+  low: "This is the best-supported stream, but the evidence is thin or close. Use it to start a conversation, not to finish one.",
+};
 
 const first = (text) => text[0].toUpperCase() + text.slice(1);
 const lowerFirst = (text) => text[0].toLowerCase() + text.slice(1);
-// "A, B and C", or "A, B as well as C" when a name already contains "and".
 const join = (items) => {
   if (items.length < 2) return items[0] ?? "";
   const last = items.some((t) => t.includes(" and ")) ? " as well as " : " and ";
   return `${items.slice(0, -1).join(", ")}${last}${items.at(-1)}`;
 };
+const item = (id, text) => ({ id, text: first(text) });
+// A job title inside a sentence: "designer (graphic, product or UX)", never "designer (graphic, product or ux)".
+const titled = (title) => lowerFirst(title);
+const capped = (items, max) => (items.length <= max ? items : [...items.slice(0, max - 1), { id: "more", text: `and ${items.length - max + 1} more` }]);
 const isScienceArea = (clusterId) => isScienceCareer({ clusterId, streamTags: [] });
-const SCIENCE_SUBJECTS = ["physical_science", "biology"];
+// What a route is missing, in words. Where each university decides, it is never stated as a rule.
+const needsText = ({ status, missing }) => (!missing.length ? ""
+  : status === "check" ? ` (some universities need ${join(missing.map((x) => CLASS12_SUBJECTS[x]))} as an extra subject)`
+  : ` (needs ${join(missing.map((x) => CLASS12_SUBJECTS[x]))})`);
+const groups = (list) => list.filter(([, items]) => items.length).map(([label, items]) => ({ label, items }));
 
 /**
- * rankedIds:    careers the student chose themselves, in their order. Optional: none to five.
- *               They can strengthen a study direction (study-direction.mjs). Saved careers are
- *               a different list and must never be passed here
- * ruledOut:     what the student said no to
- * cardRuledOut: the rule-outs used for the cards, if the student chose to include avoided areas
+ * picks:    the student's own top five library careers, in their order (career-library.mjs IDs).
+ *           None to five; the page asks for five before showing the report
+ * ruledOut: what the student said no to
  *
  * Throws an error with code "INVALID_REPORT_DATA" rather than building a partial report.
  */
-export function buildReport({ profile, ruledOut, cardRuledOut, rankedIds } = {}) {
+export function buildReport({ profile, ruledOut, picks } = {}) {
   const invalid = (why) => { throw Object.assign(new Error(`Report data is not valid: ${why}`), { code: "INVALID_REPORT_DATA" }); };
   if (!profile || typeof profile !== "object" || profile.interviewStatus !== "complete") invalid("the conversation is not complete");
   if (!["complete", "partial", "skipped"].includes(profile.aptitude?.status)) invalid("the reasoning activity is missing");
-  const chosen = rankedIds ?? [];
-  if (!Array.isArray(chosen) || new Set(chosen).size !== chosen.length || chosen.length > RANK_COUNT) invalid("the chosen careers are not a list of up to five");
+  const chosen = picks ?? [];
+  if (!Array.isArray(chosen) || new Set(chosen).size !== chosen.length || chosen.length > PICK_COUNT) invalid("the chosen careers are not a list of up to five");
+  if (!chosen.every((id) => LIBRARY_BY_ID.has(id))) invalid("a chosen career is not one of the 20 careers");
 
   const no = ruledOut ?? {};
-  const explored = buildExploration(profile, { ruledOut: cardRuledOut ?? no });
-  const shown = new Set([...explored.cards, ...explored.more].map((c) => c.id));
-  if (!chosen.every((id) => shown.has(id))) invalid("a chosen career was not on a card");
-
   const seed = answerFingerprint(profile);
+  const decision = decideStream(profile, { ruledOut: no, picks: chosen });
+  const match = matchCareers(profile, { ruledOut: no });
   const context = {
-    profile, chosen, no,
-    cards: explored.cards,
+    profile, chosen, no, decision, match,
     input: { ...toEngineInput(profile), seed },
+    tasks: taskProfile(profile),
+    patterns: analysePicks(profile, chosen, { ruledOut: no }),
     // As with the cards, the interview alone decides which areas are supported.
     areas: scoreClusters({ ...profile, aptitude: undefined, sessionId: seed }).filter((c) => c.fit > 50 && c.confidence !== "none"
       && !(no.clusterIds ?? []).includes(c.clusterId) && !(no.science && isScienceArea(c.clusterId))),
-    direction: recommendStudyDirection(profile, { ruledOut: no, rankedIds: chosen }),
     reasoning: readReasoning(profile.aptitude),
   };
 
@@ -92,82 +112,126 @@ export function buildReport({ profile, ruledOut, cardRuledOut, rankedIds } = {})
     title: REPORT_TITLE,
     intro: "Guidance for exploration, not a final career decision.",
     pages: [
-      { title: "Study direction and performance", verdict: verdict(context), aptitude: aptitude(context), charts: [interestChart(context), reasoningChart(context), directionChart(context)] },
-      { title: "Understanding yourself and exploring careers", profile: personalProfile(context), aspirations: aspirations(context), careers: careers(context), steps: nextSteps(context) },
+      { title: "Your stream recommendation", sections: [overview(context), verdict(context), whyStream(context), subjectCombination(context)] },
+      { title: "Your evidence and your careers", sections: [charts(context), aptitude(context), careers(context)] },
+      { title: "Your roadmap", sections: [insights(context), roadmap(context), skills(context), alternatives(context), nextSteps(context)] },
     ],
     disclaimer: DISCLAIMER,
   };
 }
 
-// ================================ Page 1 ================================
+// ============================ 1. Student overview ============================
 
-// ---- Study direction verdict ----
-
-const USUAL_SUBJECTS = {
-  PCM: "Physics, Chemistry and Maths", PCB: "Physics, Chemistry and Biology",
-  COMMERCE: "Accountancy, Business Studies and Economics", ARTS: "History, Political Science or Geography",
-};
-const BADGE_MEANING = {
-  strong: "Your interests, subjects, work style and career choices point the same way.",
-  moderate: "There is real support for this, but it is not the only possibility yet.",
-  unchosen: "There is real support for this. Choosing careers you like from your cards could make it clearer.",
-  mixed: "Your answers do not point clearly to one direction yet, and that is fine in Class 10.",
+const GOAL_TEXT = {
+  specific: "You have a career goal in mind.",
+  multiple: "You have more than one career idea, and that is a good place to explore from.",
+  broad: "You have a broad direction rather than one job, which is very common in Class 10.",
+  none: "You have not settled on a career goal yet, so your interests led the way.",
 };
 
-// What the student enjoys that connects to a direction, strongest first.
-function liked(stream, areaIds, { values }) {
-  const best = {};
-  for (const area of areaIds) {
-    for (const [id, weight] of Object.entries(CLUSTERS[area].weights.interest)) best[id] = Math.max(best[id] ?? 0, weight * (values.interest[id] ?? 0));
-  }
+function overview({ profile, input, no, chosen, decision }) {
+  const { values } = input;
+  const sorted = (group, labels) => Object.keys(labels).filter((id) => (values[group][id] ?? 0) > 0).sort((a, b) => values[group][b] - values[group][a]);
+  const own = input.aspirations.filter((a) => a.influence !== "family" && clarityOf(a) !== "unclear");
+  const allowed = (clusterId) => clusterId && !(no.clusterIds ?? []).includes(clusterId) && !(no.science && isScienceArea(clusterId));
+  const goals = [
+    ...own.filter((a) => a.type === "profession" && allowed(a.clusterId)).map((a) => item(`aspiration:${a.careerId ?? a.clusterId}`, describe(a))),
+    ...input.curiousClusterIds.filter(allowed).map((id) => item(`curious:${id}`, AREA_LABELS[id])),
+  ];
+  const people = own.filter((a) => a.type !== "profession");
   return {
-    interests: Object.keys(best).filter((id) => best[id] > 0).sort((a, b) => best[b] - best[a]).slice(0, 2).map((id) => INTEREST_LABELS[id]),
-    subjects: Object.keys(STREAM_SUBJECT_WEIGHTS[stream]).filter((id) => (values.subject[id] ?? 0) >= DIRECTION_RULES.likedSubject)
-      .sort((a, b) => values.subject[b] - values.subject[a]).slice(0, 2).map((id) => SUBJECT_LABELS[id]),
+    kind: "groups", id: "overview", title: "1. Student overview",
+    intro: GOAL_TEXT[profile.discovery?.goalStatus ?? "none"],
+    groups: groups([
+      ["Main interests", sorted("interest", INTEREST_LABELS).slice(0, 4).map((id) => item(`interest:${id}`, `${INTEREST_LABELS[id]}${values.interest[id] < 0.5 ? " (a small hint)" : ""}`))],
+      ["Goals and ideas", capped(goals.filter((g, i) => goals.findIndex((x) => x.text === g.text) === i), 4)],
+      // A person is named only if they are a public figure on the fixed list; anyone else is "someone you know".
+      ["Who inspires you", [...new Map(people.map((a) => [a.figureId ?? `${a.type}-${a.field}`, describe(a)])).entries()].map(([id, text]) => item(`aspiration:${id}`, text)).slice(0, 3)],
+      ["What you admire", [...new Set(own.flatMap((a) => a.qualities))].slice(0, 4).map((id) => item(`aspiration:${id}`, QUALITIES[id].label))],
+      ["Your five chosen careers", chosen.map((id) => item(`pick:${id}`, LIBRARY_BY_ID.get(id).title))],
+      ["Stream you were thinking about", [item("preference", decision.preference.streams.length
+        ? decision.preference.streams.map((s) => (s === "SCIENCE" ? "Science" : STREAM_LABELS[s])).join(" or ") : "Not decided yet")]],
+      ["How you like to work", Object.entries(STYLE_LABELS).filter(([id]) => values.style[id]).map(([id, sides]) => item(`style:${id}`, sides[values.style[id] > 0 ? 0 : 1]))],
+      ["What matters to you", [
+        ...sorted("motivation", MOTIVATION_LABELS).slice(0, 3).map((id) => item(`motivation:${id}`, MOTIVATION_LABELS[id])),
+        ...(profile.lifestyle?.steadyIncomeImportant === true ? [item("lifestyle:income", "a steady income")] : []),
+      ]],
+      ["Strengths you described", capped([...new Set((profile.observedStrengths ?? []).map((s) => s.strength).filter((s) => STRENGTH_LABELS[s]))].map((s) => item(`strength:${s}`, STRENGTH_LABELS[s])), 4)],
+      ["What you would rather avoid", capped([
+        ...input.avoidConditions.map((id) => item(`avoid:${id}`, CONDITION_LABELS[id])),
+        ...(no.clusterIds ?? []).filter((id) => AREA_LABELS[id]).map((id) => item(`avoid:${id}`, AREA_LABELS[id])),
+        ...(no.science ? [item("rejected:science", "Science")] : []),
+      ], 4)],
+    ]),
   };
 }
 
-function connection(stream, areaIds, input, verb, name) {
-  const { interests, subjects } = liked(stream, areaIds, input);
-  const parts = [interests.length && `your interest in ${join(interests)}`, subjects.length && `your liking for ${join(subjects)}`].filter(Boolean);
-  return `${first(parts.join(", together with ")) || "What you told us"}${parts.length > 1 ? "," : ""} ${verb} ${name}.`;
-}
+// ======================= 2. Final stream recommendation =======================
 
-function verdict({ direction, input, areas, profile, chosen }) {
-  const { state, badge, primary, alternative, reasons, alternativeReasons, mixText, rejectedScience } = direction;
-  const base = { title: "Your recommended study direction", state, meaning: BADGE_MEANING[state === "moderate" && chosen.length < DIRECTION_RULES.rankedAligned ? "unchosen" : state] };
-  const noScience = rejectedScience ? [{ id: "rejected:science", text: "You told us Science is not for you, so it is not suggested." }] : [];
-
-  if (state === "mixed") {
-    const noticed = areas.slice(0, 3).map(({ clusterId }) => {
-      const e = areaEvidence(clusterId, input);
-      return { id: `area:${clusterId}`, text: `${AREA_LABELS[clusterId]}: ${lowerFirst([e.interests[0], e.subjects[0], e.curious[0], e.motives[0]].find(Boolean) ?? "a first hint in your answers.")}` };
-    });
-    if (!noticed.length) noticed.push({ id: "open", text: unsureTopics(profile).length > 4 ? "You were not sure about many questions, so we have not guessed." : "No career area stands out in your answers so far." });
-    return {
-      ...base, title: "Your study direction", direction: "Your direction is still open", badge: "STILL EXPLORING", subjects: "",
-      summary: mixText, reasonsTitle: "What we noticed", reasons: [...noticed, ...noScience],
-      also: { title: "What could make this clearer", text: "Try two of the next steps on page 2, and notice which one you want to go back to. That is useful evidence too." },
-    };
-  }
-
-  const name = DIRECTION_NAMES[primary];
-  const also = alternative && {
-    title: `Also worth considering: ${DIRECTION_NAMES[alternative]}`,
-    text: [connection(alternative, direction.alternativeAreaIds, input, "also connects with", "this direction"),
-      alternativeReasons.find((r) => r.id.startsWith("aptitude:"))?.text, "Compare both before you decide."].filter(Boolean).join(" "),
-    reasonIds: alternativeReasons.map((r) => r.id),
-  };
+function verdict({ decision }) {
+  const d = decision;
   return {
-    ...base, direction: name, badge: badge.toUpperCase(), subjects: `Usually includes ${USUAL_SUBJECTS[primary]}`,
-    summary: `${connection(primary, direction.areaIds, input, state === "strong" ? "points clearly towards" : "shows a meaningful connection with", name)} This is currently your strongest direction to explore.`,
-    reasonsTitle: "Why this matches your answers", reasons: [...reasons, ...noScience].slice(0, 6), also: also || null,
+    kind: "verdict", id: "verdict", title: "2. Your recommended stream",
+    stream: d.primary, direction: d.label, confidence: d.confidence, badge: CONFIDENCE_BADGES[d.confidence],
+    meaning: CONFIDENCE_MEANING[d.confidence],
+    summary: `Based on everything you shared, ${d.label} is the stream that fits you best right now.`,
+    reasonsTitle: "Why this was chosen",
+    reasons: d.supporting.length ? d.supporting : [{ id: "thin", text: "Your answers gave only a little evidence, so this is the best-supported option rather than a clear match." }],
+    cautionsTitle: "Things to keep in mind",
+    cautions: [...d.against, ...(d.tradeOff ? [{ id: `tradeoff:${d.decidedBy}`, text: d.tradeOff }] : [])].slice(0, 5),
+    preference: d.preference.text,
+    limitationsTitle: "What we could not be sure about",
+    limitations: d.limitations.map((text, i) => ({ id: `limit:${i}`, text })),
   };
 }
 
-// ---- Aptitude performance ----
+// ============================ 3. Why this stream? ============================
 
-// state: "read", "few" (too few answers to read anything into) or "none" (nothing answered)
+function whyStream({ decision, input, tasks, areas, profile, chosen }) {
+  const d = decision, stream = d.primary;
+  const linked = areas.filter((c) => CLUSTERS[c.clusterId].streams[stream] >= 0.6).slice(0, 2);
+  const interests = [...new Set(linked.flatMap((c) => Object.keys(CLUSTERS[c.clusterId].weights.interest).filter((id) => (input.values.interest[id] ?? 0) > 0)))];
+  const goals = d.goals.filter((g) => g.status !== "closed");
+  const closed = d.goals.filter((g) => g.status === "closed");
+  const work = tasks.liked.filter((t) => TASKS[t].clusters.some((c) => CLUSTERS[c].streams[stream] >= 0.6));
+  const s = d.subjects;
+  const future = profile.discovery?.future?.industries?.filter((id) => CLUSTERS[id]?.streams[stream] >= 0.6) ?? [];
+  const pathways = Object.values(DEGREES).filter((x) => !x.anyStream && degreeAccess(x.id, stream).status === "open").map((x) => x.name);
+  const rows = [
+    ["Career goals", goals.length ? [item(`goals:${goals.map((g) => g.careerId).join("+")}`, `It keeps ${join(goals.map((g) => titled(g.title)))} open${goals.some((g) => g.status !== "open") ? ", some only with an extra subject or depending on the university" : ""}.`)]
+      : chosen.length ? [item("goals:none", "None of the careers you named or chose needs this stream in particular.")] : [item("goals:none", "You have not settled on a goal, so this rests on your interests and subjects.")]],
+    ["Interests", interests.length ? [item(`interests:${interests.join("+")}`, `Your interest in ${join(interests.slice(0, 3).map((id) => INTEREST_LABELS[id]))} connects with this stream.`)] : []],
+    ["Subjects", s.liked.length || s.curious.length ? [item("subjects:liked", `You would enjoy ${join([...s.liked, ...s.curious].slice(0, 4))}.`)] : [item("subjects:none", "You did not say much about Class 11 subjects, so check the list below.")]],
+    ["The work you enjoy", work.length ? [item(`tasks:${work.join("+")}`, `You enjoy ${join(work.slice(0, 3).map((t) => TASKS[t].label))}.`)] : []],
+    ["Your future self", future.length ? [item(`future:${future.join("+")}`, `The working life you pictured, in ${join(future.map((id) => AREA_LABELS[id].toLowerCase()))}, fits this stream.`)] : []],
+    ["Pathways it keeps open", pathways.length ? [item(`pathways:${stream}`, `Degrees such as ${join(pathways.slice(0, 4))}, besides the many degrees open to every stream.`)] : [item(`pathways:${stream}`, "Most degrees in business, law, humanities, design and the social sciences, which are open to every stream.")]],
+    ["Not open with this stream", closed.map((g) => item(`closed:${g.careerId}`, `${g.title} needs ${join(g.missing.map((x) => CLASS12_SUBJECTS[x]))}.`))],
+  ];
+  return { kind: "groups", id: "why", title: "3. Why this stream?", intro: `How ${d.label} connects with your goals, interests, subjects and the work you enjoy.`, groups: groups(rows) };
+}
+
+// ========================== 4. Subject combination ==========================
+
+function subjectCombination({ decision }) {
+  const s = decision.subjects;
+  return {
+    kind: "groups", id: "subjects", title: "4. Subject combination",
+    intro: COMBINATION_NOTE,
+    groups: groups([
+      ["Core subjects", s.core.map((x) => item(`core:${x}`, x))],
+      ["Choose three or four from", s.chooseFrom.map((x) => item(`choose:${x}`, x))],
+      ["Optional, if your school offers them", s.optional.map((x) => item(`optional:${x}`, x))],
+      ["You said you would enjoy", s.liked.map((x) => item(`liked:${x}`, x))],
+      ["You are curious about", s.curious.map((x) => item(`curious:${x}`, x))],
+      ["Feels hard right now", s.difficult.map((x) => item(`difficult:${x}`, x))],
+      ["You said is not for you", s.avoided.map((x) => item(`avoided:${x}`, x))],
+      ...(decision.pcmbNote ? [["Keeping both Science routes", [item("pcmb", decision.pcmbNote)]]] : []),
+    ]),
+  };
+}
+
+// ======================= Evidence at a glance (charts) =======================
+
 function readReasoning({ domains } = {}) {
   return APTITUDES.map((id) => {
     const { correct = 0, attempted = 0, total = 4 } = domains?.[id] ?? {};
@@ -178,7 +242,7 @@ function readReasoning({ domains } = {}) {
 }
 
 const aptitude = ({ reasoning }) => ({
-  title: "Aptitude performance",
+  kind: "aptitude", id: "aptitude", title: "Aptitude performance",
   legend: ["Correct", "Not correct", "Skipped, not counted"],
   rows: reasoning.map((r) => ({
     ...r, label: REASONING_LABELS[r.id],
@@ -188,10 +252,10 @@ const aptitude = ({ reasoning }) => ({
   note: REASONING_NOTE,
 });
 
-// ---- Three charts. value is 0 to 1 for drawing, or null when there is nothing to draw. ----
-
 const MAX_AREAS = 5;
 const AREA_STRENGTH = { strong: "Strong", moderate: "Good", early: "Early hint" };
+
+const charts = (context) => ({ kind: "charts", id: "charts", title: "Your evidence at a glance", charts: [interestChart(context), reasoningChart(context), directionChart(context)] });
 
 function interestChart({ areas }) {
   const shown = areas.slice(0, MAX_AREAS);
@@ -210,7 +274,6 @@ function interestChart({ areas }) {
 
 function reasoningChart({ reasoning, areas }) {
   const top = areas[0]?.clusterId;
-  // The two kinds of thinking the student's top area uses most, from the engine's own area table.
   const used = top ? Object.entries(CLUSTERS[top].weights.aptitude).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([id]) => id) : [];
   const read = reasoning.filter((r) => r.state === "read");
   const names = (ids) => join(ids.map((id) => REASONING_SHORT[id].toLowerCase()));
@@ -229,111 +292,128 @@ function reasoningChart({ reasoning, areas }) {
   };
 }
 
-function directionChart({ direction: { comparison, primary, alternative, state, rejectedScience } }) {
-  const top = [...comparison].sort((a, b) => b.fit - a.fit)[0];
-  // "Clear" only for the leading direction and any close to it, so the words agree with the bars.
-  const close = (comparison.find((d) => d.id === primary)?.fit ?? Infinity) - DIRECTION_RULES.alternativeWithin;
-  const level = (fit) => (fit >= LEANING_FROM && fit >= close ? "Clear evidence" : fit >= EXPLORING_BELOW ? "Some evidence" : fit > 50 ? "A little evidence" : "No clear evidence yet");
-  const lead = DIRECTION_NAMES[primary];
-  const reading = state === "mixed" ? (top.fit > 50 ? "No direction is clearly ahead and well supported yet, so none is picked." : "No direction has clear evidence yet.")
-    : top.id !== primary ? `${DIRECTION_NAMES[top.id]} also scores well, but fewer of your career areas support it, so ${lead} comes first.`
-    : alternative ? `${lead} leads, and ${DIRECTION_NAMES[alternative]} is close enough to compare.`
-    : state === "strong" ? `${lead} is clearly ahead of the other directions.`
-    : `${lead} leads, but not every part of your answers confirms it yet.`;
+function directionChart({ decision: d }) {
+  const level = (fit) => (fit >= LEANING_FROM ? "Clear evidence" : fit >= EXPLORING_BELOW ? "Some evidence" : fit > 50 ? "A little evidence" : "No clear evidence yet");
+  const shown = d.comparison.filter((c) => !c.excluded);
+  const top = [...shown].sort((a, b) => b.fit - a.fit)[0];
+  const reading = top.stream !== d.primary && d.unpointed.includes(top.stream) ? `${STREAM_LABELS[top.stream]} scores slightly higher overall, but nothing you said points to it in particular, so ${d.label} was chosen.`
+    : top.stream !== d.primary ? `${STREAM_LABELS[top.stream]} has slightly more evidence overall, but the two were close, so ${d.label} was chosen after comparing your subjects, goals and the work you enjoy.`
+    : d.confidence === "high" ? `${d.label} is clearly ahead of the other streams.`
+    : `${d.label} leads, but not every part of your answers confirms it yet.`;
   return {
-    id: "directions", kind: "bars", title: "Study Direction Comparison",
-    about: "The evidence in your chat answers for each direction. Reasoning results are not included. It is not a prediction.",
-    rows: comparison.map(({ id, fit }) => ({ id, label: DIRECTION_NAMES[id], value: Math.min(1, Math.max(0, (fit - 50) / 50)), valueText: level(fit), lead: id === primary })),
-    reading: `${reading}${rejectedScience ? " Science is left out because you said no to it." : ""}`,
+    id: "directions", kind: "bars", title: "Stream Comparison",
+    about: "The evidence in your chat answers for each stream. Reasoning results are included. It is not a prediction.",
+    rows: shown.map(({ stream, label, fit }) => ({ id: stream, label, value: Math.min(1, Math.max(0, (fit - 50) / 50)), valueText: level(fit), lead: stream === d.primary })),
+    reading: `${reading}${d.excluded.PCM === "science_rejected" ? " Science is left out because you said no to it." : ""}`,
   };
 }
 
-// ================================ Page 2 ================================
+// ============================== 5. Career cards ==============================
 
-// ---- Personal profile ----
+function careers({ chosen, match, decision }) {
+  const entry = (id) => match.ranked.find((r) => r.careerId === id);
+  const streamLine = (id) => {
+    const access = streamAccess(id);
+    const here = access[decision.primary];
+    // A stream that needs an extra subject says which one, so it never looks as open as the rest.
+    const open = STREAM_IDS.filter((s) => access[s].status !== "closed").map((s) => (access[s].status === "with_elective"
+      ? `${STREAM_LABELS[s]} with ${join(access[s].missing.map((x) => CLASS12_SUBJECTS[x]))} as an extra subject` : STREAM_LABELS[s]));
+    const via = open.length === STREAM_IDS.length && STREAM_IDS.every((s) => access[s].status !== "with_elective") ? "Open to every stream" : `Streams that can lead here: ${join(open)}`;
+    return `${ACCESS_TEXT[here.status]}${needsText(here)}. ${via}.`;
+  };
+  const card = (id) => {
+    const c = LIBRARY_BY_ID.get(id), e = entry(id), text = matchText(e);
+    return {
+      id, title: c.title, areaId: c.clusterId, area: AREA_LABELS[c.clusterId], summary: c.description,
+      status: e.status, statusLabel: MATCH_LABELS[e.status],
+      reasons: text.reasons, mismatches: text.mismatches,
+      interests: c.interests.filter((i) => e.interests.includes(i)).map((i) => INTEREST_LABELS[i]),
+      tasks: c.tasks.map((t) => TASKS[t].label),
+      degrees: c.degrees.map((d) => DEGREES[d].name),
+      streams: streamLine(id),
+      subjects: c.subjects.map((s) => CLASS12_SUBJECTS[s]),
+      skills: [...c.skills],
+    };
+  };
+  const aligned = match.top.filter((id) => entry(id).status === "aligned");
+  const explore = [...match.top.filter((id) => !aligned.includes(id)), ...chosen.filter((id) => entry(id).status !== "aligned" && !match.top.includes(id))];
+  return {
+    kind: "careers", id: "careers", title: "5. Career cards",
+    chosenTitle: "Your five chosen careers",
+    chosenIntro: chosen.length ? "Your own choices, in your order. They are your aspirations, so we compared them with your answers rather than replacing them." : "You did not choose any careers.",
+    chosen: chosen.map((id, i) => ({ id, place: i + 1, title: LIBRARY_BY_ID.get(id).title, areaId: LIBRARY_BY_ID.get(id).clusterId,
+      statusLabel: `${MATCH_LABELS[entry(id).status]}. ${streamLine(id)}` })),
+    alignedTitle: "Careers most aligned with your answers",
+    alignedIntro: aligned.length ? "Chosen by the engine from your answers, not from the careers you picked." : "None of the 20 careers is clearly supported by your answers yet, so here are the closest ones to explore.",
+    aligned: (aligned.length ? aligned : explore.slice(0, 3)).map(card),
+    exploreTitle: "Worth exploring further",
+    explore: (aligned.length ? explore : explore.slice(3)).slice(0, 5).map((id) => ({ id, title: LIBRARY_BY_ID.get(id).title, statusLabel: MATCH_LABELS[entry(id).status], text: (matchText(entry(id)).mismatches[0] ?? matchText(entry(id)).reasons[0]).text })),
+  };
+}
 
-const capped = (items, max) => (items.length <= max ? items : [...items.slice(0, max - 1), { id: "more", text: `and ${items.length - max + 1} more` }]);
+// ========================= 6. Career exploration insights =========================
 
-function personalProfile({ profile, input, areas, no }) {
-  const { values } = input;
-  const item = (id, text) => ({ id, text: first(text) });
-  const sorted = (group, labels) => Object.keys(labels).filter((id) => (values[group][id] ?? 0) > 0).sort((a, b) => values[group][b] - values[group][a]);
-  const groups = [
-    ["Your interests", sorted("interest", INTEREST_LABELS).slice(0, 3).map((id) => item(`interest:${id}`, `${INTEREST_LABELS[id]}${values.interest[id] < 0.5 ? " (a small hint)" : ""}`))],
-    ["Subjects you enjoy", capped(Object.keys(SUBJECT_LABELS).filter((id) => profile.subjects?.[id]?.liking === 1).map((id) => item(`subject:${id}`, SUBJECT_LABELS[id])), 4)],
-    ["Subjects that take more effort", capped(Object.keys(SUBJECT_LABELS).filter((id) => profile.subjects?.[id]?.confidence === -1).map((id) => item(`effort:${id}`, SUBJECT_LABELS[id])), 4)],
-    ["Strengths you described", capped([...new Set((profile.observedStrengths ?? []).map((s) => s.strength).filter((s) => STRENGTH_LABELS[s]))].map((s) => item(`strength:${s}`, STRENGTH_LABELS[s])), 4)],
-    ["How you like to work", Object.entries(STYLE_LABELS).filter(([id]) => values.style[id]).map(([id, sides]) => item(`style:${id}`, sides[values.style[id] > 0 ? 0 : 1]))],
-    ["What matters to you", [
-      ...sorted("motivation", MOTIVATION_LABELS).slice(0, 3).map((id) => item(`motivation:${id}`, MOTIVATION_LABELS[id])),
-      ...(profile.lifestyle?.steadyIncomeImportant === true ? [item("lifestyle:income", "a steady income")] : []),
-    ]],
-    ["Work you are curious about", capped(input.curiousClusterIds.filter((id) => !(no.clusterIds ?? []).includes(id) && !(no.science && isScienceArea(id))).map((id) => item(`curious:${id}`, AREA_LABELS[id])), 3)],
-    ["What you would rather avoid", capped([
-      ...input.avoidConditions.map((id) => item(`avoid:${id}`, CONDITION_LABELS[id])),
-      ...(no.clusterIds ?? []).filter((id) => AREA_LABELS[id]).map((id) => item(`avoid:${id}`, AREA_LABELS[id])),
-    ], 4)],
+const VIEW_WORDS = { like: "would enjoy", curious: "are curious about", willing: "would be willing to take", difficult: "find hard right now", dislike: "would rather not take" };
+const SIGNALS = { supports: "you enjoyed it", against: "you did not enjoy it much", unclear: "it was hard to tell how you felt" };
+const CHECKS = { confirmed: "your answers confirm it", suggested: "your interests suggest it", conflicts: "this conflicts with something you said", not_seen: "your answers did not show this yet" };
+
+function insights({ profile, tasks, patterns }) {
+  const d = profile.discovery ?? {};
+  const stated = [
+    ...(tasks.liked.length ? [item("tasks:liked", `You said you enjoy ${join(tasks.liked.map((t) => TASKS[t].label))}.`)] : []),
+    ...(tasks.disliked.length ? [item("tasks:disliked", `You said you do not enjoy ${join(tasks.disliked.map((t) => TASKS[t].label))}.`)] : []),
+    ...["like", "curious", "difficult", "dislike"].flatMap((view) => {
+      const ids = Object.keys(d.subjects ?? {}).filter((s) => d.subjects[s].views.includes(view));
+      return ids.length ? [item(`subjects:${view}`, `Subjects you ${VIEW_WORDS[view]}: ${join(ids.map((s) => CLASS12_SUBJECTS[s]))}.`)] : [];
+    }),
+    ...(d.subjectNotes ?? []).map((n) => item(`subject_note:${n.subject}`, `${CLASS12_SUBJECTS[n.subject]}: the problem is ${DISLIKE_REASONS[n.reason]}.`)),
+    ...(d.future?.impact?.length ? [item("future:impact", `In your future working life, you want to ${join(d.future.impact.map((i) => ({ help_people: "help people", society: "make a difference to society", create: "create things", money: "earn well", knowledge: "keep learning and discovering" }[i])))}.`)] : []),
+    ...(d.future?.independence === "own" ? [item("future:own", "You pictured yourself working independently or running something of your own.")] : []),
+    ...(d.goal?.attraction === "prestige" ? [item("goal:title", "What draws you to your goal is mostly the title or respect. Finding out about the daily work would help.")]
+      : d.goal?.describesTasks === false ? [item("goal:work", "You were not sure yet what the daily work in your goal involves. Finding out would help.")] : []),
+    ...((d.stream?.history ?? []).length ? [item("stream:changed", "Your stream plans changed during the chat, which is normal when you think things through.")] : []),
   ];
-  const mixed = (profile.contradictions ?? []).filter((c) => c.status !== "resolved").flatMap((c) => c.traitIds).map((id) => INTEREST_LABELS[id]).filter(Boolean);
-  const unsure = unsureTopics(profile);
-  const sure = areas.some((c) => c.confidence === "strong") ? "Several of your answers point the same way, so parts of this picture are fairly clear."
-    : areas.some((c) => c.confidence === "moderate") ? "There are good signs in your answers, and the picture is still forming."
-    : "Your answers keep many options open, which is common in Class 10.";
-  const less = mixed.length ? `You had mixed feelings about ${join(mixed.slice(0, 2))}.`
-    : unsure.length > 2 ? "You were unsure about several questions, so treat this as a first sketch."
-    : unsure.length ? `You were not sure about ${join(unsure)}.` : "";
+  const inferred = [
+    ...tasks.inferred.filter((t) => t.polarity === "positive").slice(0, 3).map((t) => item(`inferred:${t.task}`, `Your interests suggest you may enjoy ${TASKS[t.task].label}.`)),
+  ];
+  const experiments = (d.experiments ?? []).map((e) => item(`experiment:${e.experimentId}`,
+    `You tried a quick activity linked to ${AREA_LABELS[e.clusterId].toLowerCase()}${e.engaged ? "" : " but did not get far with it"}: ${SIGNALS[e.signal]}${e.tasks.length ? `, and it showed ${join(e.tasks.map((t) => TASKS[t].label))}` : ""}. One activity is a hint, not proof.`));
+  const picked = patterns.patterns.filter((p) => p.kind !== "area").slice(0, 4).map((p) => item(`pattern:${p.kind}:${p.id}`,
+    `${p.count} of your chosen careers involve ${p.label}: ${CHECKS[p.check]}.`));
   return {
-    title: "Your personal profile", intro: [sure, less].filter(Boolean).join(" "),
-    groups: groups.filter(([, items]) => items.length).map(([label, items]) => ({ label, items })),
+    kind: "groups", id: "insights", title: "6. Career exploration insights",
+    intro: "What your answers and the activity revealed. What you said is kept apart from what we inferred.",
+    groups: groups([
+      ["What you told us", capped(stated, 6)],
+      ["What we inferred", inferred],
+      ["What the activity showed", experiments],
+      ["Patterns in the careers you chose", picked],
+    ]),
   };
 }
 
-const TOPICS = Object.fromEntries([...CORE_QUESTIONS, ...PROBES].map((q) => [q.id, q.topic]));
-function unsureTopics({ answerIds = [] }) {
-  return [...new Set(answerIds.flatMap((id) => {
-    const [question, quality] = id.split(".");
-    const clarified = answerIds.some((x) => x.startsWith(`FU-CLARIFY-${question}.`) && !/\.(unsure|vague|not_understood)$/.test(x));
-    if (question === "Q12") return []; // having no role model is not a gap
-    return ["unsure", "vague", "not_understood"].includes(quality) && TOPICS[question] && !clarified ? [TOPICS[question]] : [];
-  }))];
-}
+// ======================= 7. Degree and eligibility roadmap =======================
 
-// ---- Aspirations: null if the student skipped the question or nothing clear came of it ----
-
-function aspirations({ input, no }) {
-  const own = input.aspirations.filter((a) => a.influence !== "family" && clarityOf(a) !== "unclear");
-  const allowed = (clusterId) => clusterId && !(no.clusterIds ?? []).includes(clusterId) && !(no.science && isScienceArea(clusterId));
-  const people = own.filter((a) => a.type !== "profession");
-  const list = (pairs, max) => capped([...new Map(pairs).entries()].map(([id, text]) => ({ id: `aspiration:${id}`, text: first(text) })), max);
-  const groups = [
-    ["Who inspires you", list(people.map((a) => [a.figureId ?? `${a.type}-${a.field}`, describe(a)]), 4)],
-    ["What you admire", list(own.flatMap((a) => a.qualities).map((id) => [id, QUALITIES[id].label]), 5)],
-    ["Work you would like to explore", list([
-      ...own.filter((a) => a.type === "profession" && allowed(a.clusterId)).map((a) => [a.careerId ?? a.clusterId, describe(a)]),
-      ...people.filter((a) => a.similarWork === "yes" && allowed(a.field)).map((a) => [a.field, AREA_LABELS[a.field]]),
-      ...own.flatMap((a) => a.activities).map((id) => [id, INTEREST_LABELS[id]]),
-    ], 4)],
-  ].filter(([, items]) => items.length).map(([label, items]) => ({ label, items }));
-  if (!groups.length) return null;
+function roadmap({ decision, match, chosen }) {
+  const ids = [...new Set([...match.top, ...chosen].flatMap((id) => LIBRARY_BY_ID.get(id).degrees))].slice(0, 8);
   return {
-    title: "Your aspirations", groups,
-    note: people.length ? "Admiring someone does not mean you want their job, so we count only what you admire and any work you named yourself."
-      : "What you imagine for yourself helps us choose careers to show you. It does not decide your study direction.",
+    kind: "groups", id: "roadmap", title: "7. Degree and eligibility roadmap",
+    intro: `Degrees linked to your careers, and where they stand with ${decision.label}. Minimum marks, age limits and seats change every year: check the current official bulletin.`,
+    groups: ids.map((id) => {
+      const d = DEGREES[id], a = degreeAccess(id, decision.primary);
+      return {
+        label: d.name,
+        items: [
+          item(`access:${id}`, `${ACCESS_TEXT[a.status]}${needsText(a).replace(/^ \((.*)\)$/, ": $1")}`),
+          item(`exams:${id}`, `Entrance: ${join(d.exams)}`),
+          ...(d.note ? [item(`note:${id}`, d.note)] : []),
+        ],
+      };
+    }),
   };
 }
 
-// ---- The six careers ----
-
-function careers({ cards, chosen }) {
-  return {
-    title: "Your career discoveries",
-    intro: "Six careers to explore, in no special order. The bold line says why each one is here.",
-    choices: chosen.length ? `${chosen.length > 1 ? "The careers you chose, in your order" : "The career you chose"}: ${chosen.map((id) => CAREER_BY_ID.get(id).title).join(", ")}.` : "",
-    cards: cards.map(({ id, title, area, areaId, summary, reason, note }) => ({ id, title, area, areaId, summary, reason, note })),
-  };
-}
-
-// ---- Next steps ----
+// =========================== 8. Skills development ===========================
 
 const ACTIVITY_IDEAS = {
   making_fixing: "Help build or repair something at school or at home.",
@@ -350,58 +430,94 @@ const ACTIVITY_IDEAS = {
   organising_leading: "Volunteer to help organise a school event.",
   sport_movement: "Help coach or organise a game for younger students.",
 };
-const CHAPTERS = { PCM: "Physics or Maths", PCB: "Biology", COMMERCE: "Business Studies or Economics", ARTS: "History or Political Science" };
 
-function nextSteps({ input, areas, cards, chosen, direction, no }) {
-  const { primary, alternative } = direction;
-  const { values } = input;
-
-  // What the student chose comes first, then the cards from their best supported areas.
-  const place = (card) => { const i = areas.findIndex((c) => c.clusterId === card.areaId); return i < 0 ? areas.length : i; };
-  const ids = [...new Set([...chosen, ...[...cards].sort((a, b) => place(a) - place(b)).map((c) => c.id)])];
-  const one = CAREER_BY_ID.get(ids[0]);
-  const two = CAREER_BY_ID.get((chosen.length > 1 ? undefined : ids.slice(1).find((id) => CAREER_BY_ID.get(id).clusterId !== one.clusterId)) ?? ids[1]);
-  const as = ({ title }) => `${/^[aeiou]/i.test(title) ? "an" : "a"} ${title.toLowerCase()}`;
-
-  const subjects = Object.keys(SUBJECT_LABELS).filter((id) => (values.subject[id] ?? 0) > 0 && !(no.science && SCIENCE_SUBJECTS.includes(id)))
-    .sort((a, b) => values.subject[b] - values.subject[a]).slice(0, 2).map((id) => SUBJECT_LABELS[id]);
-  const read = alternative
-    ? ["Compare your two directions", `Read a Class 11 chapter of ${CHAPTERS[primary]}, then one of ${CHAPTERS[alternative]}. Note which you want to keep reading.`]
-    : primary ? ["Look inside Class 11", `Read a Class 11 chapter of ${CHAPTERS[primary]}. Note what holds your attention and what feels heavy.`]
-    : subjects.length > 1 ? ["Compare two subjects", `Read one Class 11 chapter linked to ${subjects[0]}, and one linked to ${subjects[1]}. Note which you want to keep reading.`]
-    : ["Compare two subjects", `Read one Class 11 chapter ${subjects.length ? `linked to ${subjects[0]}, and one ` : ""}from a subject you know little about. Note what surprises you.`];
-
-  const figure = input.aspirations.find((a) => a.figureId && a.influence !== "family");
-  const interest = Object.keys(INTEREST_LABELS).filter((id) => (values.interest[id] ?? 0) > 0).sort((a, b) => values.interest[b] - values.interest[a])[0];
-  const last = figure ? ["Learn from your role model", `Find an interview with ${FIGURES[figure.figureId].label}. Note which parts of the daily work appeal to you, not only the success.`]
-    : interest ? ["Join in at school", ACTIVITY_IDEAS[interest]]
-    : ["Try something new", "Try one school activity you have never done before, just to see how it feels."];
-
+function skills({ match, input, profile }) {
+  const top = match.top.map((id) => LIBRARY_BY_ID.get(id));
+  const list = [...new Set(top.flatMap((c) => c.skills))].slice(0, 6);
+  const interests = Object.keys(ACTIVITY_IDEAS).filter((id) => (input.values.interest[id] ?? 0) > 0).sort((a, b) => input.values.interest[b] - input.values.interest[a]).slice(0, 2);
+  const tried = (profile.discovery?.experiments ?? []).find((e) => e.signal === "supports");
   return {
-    title: "Your next steps", intro: "Pick one to start this week, and talk about this report with a parent, teacher or counsellor.",
+    kind: "groups", id: "skills", title: "8. Skills development",
+    intro: "Skills that matter across the careers most aligned with your answers, and ways to practise them now.",
+    groups: groups([
+      ["Skills to build", list.map((s) => item(`skill:${s}`, s))],
+      ["Practise them", [
+        ...interests.map((id) => item(`activity:${id}`, ACTIVITY_IDEAS[id])),
+        ...(tried ? [item(`activity:${tried.experimentId}`, `Do the kind of activity you enjoyed in the chat again, this time for real: ${lowerFirst(EXPERIMENTS[tried.experimentId].text.replace(/^Let us try a quick activity\. /, ""))}`)] : []),
+      ]],
+    ]),
+  };
+}
+
+// ========================= 9. Alternative possibilities =========================
+
+function alternatives({ decision }) {
+  const stream = decision.primary;
+  const restricted = Object.values(DEGREES).filter((d) => degreeAccess(d.id, stream).status === "closed").map((d) => d.name);
+  const elective = Object.values(DEGREES).filter((d) => degreeAccess(d.id, stream).status === "with_elective").map((d) => d.name);
+  return {
+    kind: "groups", id: "alternatives", title: "9. Alternative possibilities",
+    intro: "Other streams worth considering, and why they were not the first choice.",
+    groups: groups([
+      ...decision.alternatives.map((a) => [a.label, [item(`alternative:${a.stream}`, a.text)]]),
+      [`What ${decision.label} does not open`, restricted.length ? [item(`restricted:${stream}`, `${join(restricted.slice(0, 4))} need subjects this stream does not include.`)] : []],
+      ["Possible with an extra subject", elective.length ? [item(`elective:${stream}`, `${join(elective)}, if your school lets you add the subject.`)] : []],
+      ["Every stream can lead to", [item("open:all", "Law, business, design, journalism, psychology, the humanities and the civil services are open to students from any stream.")]],
+    ]),
+  };
+}
+
+// ============================== 10. Next steps ==============================
+
+const CHAPTERS = { PCM: "Physics or Maths", PCB: "Biology", COMMERCE: "Accountancy, Business Studies or Economics", ARTS: "History, Political Science or Psychology" };
+
+function nextSteps({ decision, match, chosen }) {
+  const careerIds = [...new Set([...match.top, ...chosen])];
+  const one = LIBRARY_BY_ID.get(careerIds[0]);
+  const two = LIBRARY_BY_ID.get(careerIds.find((id) => LIBRARY_BY_ID.get(id).clusterId !== one.clusterId) ?? careerIds[1] ?? careerIds[0]);
+  const alternative = decision.alternatives[0];
+  const as = ({ title }) => `${/^[aeiou]/i.test(title) ? "an" : "a"} ${titled(title)}`;
+  return {
+    kind: "steps", id: "steps", title: "10. Next steps",
+    intro: "Pick one to start this week, and talk about this report with a parent, teacher or counsellor.",
     items: [
-      read,
-      ["Try a small project", `Test how it feels to be ${as(one)}. ${CAREER_CONTENT[one.id].tryNow}`],
+      ["Look inside Class 11", alternative && decision.confidence !== "high"
+        ? `Read a Class 11 chapter of ${CHAPTERS[decision.primary]}, then one of ${CHAPTERS[alternative.stream]}. Note which you want to keep reading.`
+        : `Read a Class 11 chapter of ${CHAPTERS[decision.primary]}. Note what holds your attention and what feels heavy.`],
+      ["Check your school's subjects", `Ask which ${decision.label} subjects and electives your school offers, and whether any you need are missing.`],
       ["Talk to someone", `Ask ${as(two)}, or someone in a similar job, what a normal day is like and what they find hard.`],
-      last,
+      ["Test the daily work", `Spend an hour finding out what ${as(one)} actually does each day: ${lowerFirst(one.day[0])}. Notice whether it still appeals to you.`],
     ].map(([title, text]) => ({ title, text })),
   };
 }
 
 /** Every piece of text in the report, in reading order. The screen and the PDF must both show exactly this. */
-export function reportText({ brand, title, intro, disclaimer, pages: [one, two] }) {
-  const { verdict: v, aptitude: a } = one;
-  const groups = (list) => list.flatMap((g) => [g.label, ...g.items.map((i) => i.text)]);
-  return [
-    brand, title, intro, one.title,
-    v.title, v.direction, v.badge, v.subjects, v.summary, v.meaning, v.reasonsTitle, ...v.reasons.map((r) => r.text), v.also?.title, v.also?.text,
-    a.title, ...a.legend, ...a.rows.flatMap((r) => [r.label, r.valueText, r.note]), a.note,
-    ...one.charts.flatMap((c) => [c.title, c.about, ...c.rows.flatMap((r) => [r.label, r.valueText]), c.reading]),
-    two.title,
-    two.profile.title, two.profile.intro, ...groups(two.profile.groups),
-    ...(two.aspirations ? [two.aspirations.title, two.aspirations.note, ...groups(two.aspirations.groups)] : []),
-    two.careers.title, two.careers.intro, ...two.careers.cards.flatMap((c) => [c.area, c.title, c.summary, c.reason, c.note]), two.careers.choices,
-    two.steps.title, two.steps.intro, ...two.steps.items.flatMap((s) => [s.title, s.text]),
-    disclaimer,
-  ].filter(Boolean);
+export function reportText(report) {
+  const out = [report.brand, report.title, report.intro];
+  const items = (list) => list.map((i) => i.text);
+  for (const page of report.pages) {
+    out.push(page.title);
+    for (const s of page.sections) {
+      if (s.kind === "groups") out.push(s.title, s.intro, ...s.groups.flatMap((g) => [g.label, ...items(g.items)]));
+      if (s.kind === "verdict") out.push(s.title, s.direction, s.badge, s.summary, s.meaning, s.preference, s.reasonsTitle, ...items(s.reasons),
+        ...(s.cautions.length ? [s.cautionsTitle, ...items(s.cautions)] : []), ...(s.limitations.length ? [s.limitationsTitle, ...items(s.limitations)] : []));
+      if (s.kind === "charts") out.push(s.title, ...s.charts.flatMap((c) => [c.title, c.about, ...c.rows.flatMap((r) => [r.label, r.valueText]), c.reading]));
+      if (s.kind === "aptitude") out.push(s.title, ...s.legend, ...s.rows.flatMap((r) => [r.label, r.valueText, r.note]), s.note);
+      if (s.kind === "careers") out.push(s.title,
+        s.chosenTitle, s.chosenIntro, ...s.chosen.flatMap((c) => [`${c.place}. ${c.title}`, c.statusLabel]),
+        s.alignedTitle, s.alignedIntro, ...s.aligned.flatMap(careerText),
+        ...(s.explore.length ? [s.exploreTitle, ...s.explore.flatMap((c) => [c.title, c.statusLabel, c.text])] : []));
+      if (s.kind === "steps") out.push(s.title, s.intro, ...s.items.flatMap((x) => [x.title, x.text]));
+    }
+  }
+  out.push(report.disclaimer);
+  return out.filter(Boolean);
 }
+
+/** The text of one detailed career card, in reading order. */
+export const careerText = (c) => [
+  c.area, c.title, c.statusLabel, c.summary, ...c.reasons.map((r) => r.text),
+  c.interests.length ? `Interests: ${c.interests.join(", ")}` : "", `Main tasks: ${c.tasks.join(", ")}`,
+  `Degrees: ${c.degrees.join("; ")}`, c.streams, `Class 12 subjects: ${c.subjects.join(", ")}`, `Skills: ${c.skills.join(", ")}`,
+  ...c.mismatches.map((m) => `Watch out: ${m.text}`),
+].filter(Boolean);

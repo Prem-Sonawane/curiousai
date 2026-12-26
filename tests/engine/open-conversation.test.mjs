@@ -89,7 +89,8 @@ for (const [name, area] of Object.entries(CASES)) {
     assert.ok(profile.evidence.length >= 8, `${profile.evidence.length} signals`);
     assert.ok(profile.evidence.every((e) => ["free_text", "followup"].includes(e.kind)), "every signal came from the student's words");
     assert.ok(profile.evidence.every((e) => !e.quote || e.quote.split(" ").length <= 4), "only the matched words are kept");
-    assert.ok(asked.length >= 12 && asked.length <= 16);
+    const scored = asked.map((q) => q.id).filter((id) => !/^(Q13|Q14|DS-.+)$/.test(id)); // discovery questions are never scored
+    assert.ok(scored.length >= 12 && scored.length <= 16, `${asked}`);
   });
 }
 

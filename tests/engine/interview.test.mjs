@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MAX_FOLLOW_UPS, MAX_QUESTIONS, createInterview } from "../../public/engine/interview.mjs";
+import { MAX_DISCOVERY_FOLLOW_UPS, MAX_FOLLOW_UPS, MAX_QUESTIONS, MAX_TOTAL, createInterview } from "../../public/engine/interview.mjs";
 import { CORE_QUESTIONS, PROBES, aspirationQuestion, clarifyQuestion, contradictionQuestion, gapQuestion, reasonQuestion } from "../../public/engine/questions.mjs";
 import { areasFromText, isVague, rejectsScience, signalsFromText } from "../../public/engine/signals.mjs";
 import { needsSupport } from "../../public/engine/safety.mjs";
@@ -16,6 +16,10 @@ import { STUDENTS } from "./students.mjs";
 const pick = (selected, text = "") => ({ selected, text });
 const type = (text) => ({ text });
 const UNSURE = { selected: { unsure: true } };
+// Discovery questions (stream plans, subjects, experiments...) are never scored, so the limits on
+// scored questions are checked without them.
+const isDiscovery = (id) => /^(Q13|Q14|DS-.+)$/.test(id);
+const scored = (ids) => ids.filter((id) => !isDiscovery(id));
 
 /** Answers every question from a script keyed by question ID. Anything missing is "Not sure yet". */
 function run(script = {}, sessionId = "test") {
@@ -76,7 +80,9 @@ for (const [name, { script, top, probe, streams }] of Object.entries(STUDENTS)) 
     assert.equal(r.top, top);
     assert.ok(r.ids.includes(probe), `${r.ids}`);
     assert.deepEqual(r.outcome.streams, streams);
-    assert.equal(r.ids.length, 12);
+    assert.equal(scored(r.ids).length, 12);
+    assert.ok(r.ids.includes("Q13") || r.ids.includes("DS-STREAM-WHY"), "stream plans are asked about");
+    assert.ok(r.ids.includes("Q14"), "Class 11 subjects are explored");
     assert.equal(r.profile.interviewStatus, "complete");
     assert.equal(selectCards(r.profile, { ruledOut: r.ruledOut }).cards.length, 6);
   });
@@ -190,7 +196,10 @@ test("never more than 16 questions, 3 scored follow-ups or 1 about a role model,
     }
     const ids = interview.askedIds();
     ids.forEach((id) => seen.add(id));
-    assert.ok(ids.length >= 12 && ids.length <= MAX_QUESTIONS, `${ids.length}`);
+    assert.ok(scored(ids).length >= 12 && scored(ids).length <= MAX_QUESTIONS, `${ids.length}`);
+    assert.ok(ids.length <= MAX_TOTAL, `${ids.length}`);
+    assert.ok(ids.filter((id) => id.startsWith("DS-") && id !== "DS-REFLECT").length <= MAX_DISCOVERY_FOLLOW_UPS);
+    assert.equal(ids.includes("DS-EXPERIMENT"), ids.includes("DS-REFLECT"), "an activity is always followed by a reflection");
     assert.ok(ids.filter((id) => id.startsWith("FU-") && id !== "FU-ASPIRE").length <= MAX_FOLLOW_UPS);
     assert.equal(new Set(ids).size, ids.length, `repeated question: ${ids}`);
     for (const q of CORE_QUESTIONS) assert.ok(ids.includes(q.id), `${q.id} was skipped`);
@@ -203,14 +212,14 @@ test("never more than 16 questions, 3 scored follow-ups or 1 about a role model,
 
 test("the 16-question limit is reached and holds", () => {
   const r = run({ Q02: type("yes"), Q03: type("ok"), Q05: type("idk"), Q12: type("Virat Kohli") });
-  assert.equal(r.ids.length, 16);
+  assert.equal(scored(r.ids).length, 16);
   assert.equal(r.interview.current(), null);
   assert.equal(r.interview.answer(type("more")).type, "finished");
-  assert.deepEqual(r.interview.progress(), { number: 16, about: 16 });
+  assert.deepEqual(r.interview.progress(), { number: r.ids.length, about: Math.max(15, r.ids.length) });
 });
 
-test("progress starts at 1 of about 13", () => {
-  assert.deepEqual(createInterview().progress(), { number: 1, about: 13 });
+test("progress starts at 1 of about 15", () => {
+  assert.deepEqual(createInterview().progress(), { number: 1, about: 15 });
 });
 
 // --- Signals ---
@@ -253,7 +262,11 @@ test("typed text mapping", () => {
     ["interest", "मुझे चित्र बनाना पसंद है", { visual_design: 1 }],
     ["liking", "I hate maths and physics, but love art", { maths: -1, physical_science: -1, art_music: 1 }],
     ["liking", "I love computer science", { computers: 1 }],
-    ["liking", "maths is hard, english is easy", { maths: -1, languages: 1 }],
+    // Finding a subject hard is about confidence, not liking (Phase 2 rule: low confidence is not dislike).
+    ["liking", "maths is hard, english is easy", { languages: 1 }],
+    ["confidence", "maths is hard, english is easy", { maths: -1, languages: 1 }],
+    ["liking", "I like maths even though it is hard", { maths: 1 }],
+    ["liking", "Mujhe maths pasand hai but physics difficult lagti hai", { maths: 1 }],
     ["liking", "I like it", {}],
     ["motivation", "I don't want to help people", {}],
   ];
