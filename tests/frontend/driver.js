@@ -506,7 +506,7 @@ async function run() {
     check(sheets === 2, `the download has ${sheets} pages`);
     const squash = (list) => list.join(" ").replace(/\s+/g, " ").trim();
     check(squash(pdfStrings(pdfs[0]).filter((t) => t !== "•" && !/^Page \d+ of \d+$/.test(t))).replace(/ · /g, " ") === squash(shownText()).replace(/ · /g, " "), "the PDF does not match the page");
-    check(document.querySelectorAll("*").length === elementsBefore && $("reportStatus").textContent.includes("has not been sent anywhere"), "PDF leftovers or message");
+    check(document.querySelectorAll("*").length === elementsBefore && $("reportStatus").textContent === "Your PDF has been downloaded successfully. A copy of your report is also securely stored in CuriousAI and accessible to authorised administrators.", "PDF leftovers or message");
     const makePdf = interviewEngine.createReportPdf;
     interviewEngine.createReportPdf = () => { throw new Error("broken"); };
     $("btnReportPdf").click();
@@ -702,7 +702,7 @@ async function run() {
     docs.sessionRequests = []; docs.registrationCounts = [];
   });
 
-  await record("report saving: off until the wording is approved; when on, each registration's own report is sent", async () => {
+  await record("report saving: on, and each registration's own report is sent; switched off, nothing is", async () => {
     const realFetch = globalThis.fetch;
     const sent = [];
     let reply = { ok: true, status: 200 };
@@ -711,6 +711,8 @@ async function run() {
     try {
       S.isTestStudent = false;
       S.registrationId = "AshaRegistration0001";
+      check(REPORT_SAVING.enabled === true, "saving must be on");
+      REPORT_SAVING.enabled = false;
       await saveReport(sampleReport);
       check(sent.length === 0, "sent while switched off");
       REPORT_SAVING.enabled = true;
@@ -731,7 +733,7 @@ async function run() {
       S.isTestStudent = false; S.registrationId = null; await saveReport(sampleReport);
       check(sent.length === 0, "sent without a registration");
     } finally {
-      REPORT_SAVING.enabled = false;
+      REPORT_SAVING.enabled = true;
       Object.assign(S, before);
       globalThis.fetch = realFetch;
     }

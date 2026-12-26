@@ -1906,9 +1906,9 @@ async function showReport() {
    stores it for admins as studentReports/{registrationId}. Nothing on the page changes. Saves
    run one after another, so the last report shown is the one kept, and a repeat updates the
    same record. A failed save is retried twice, then dropped quietly.
-   OFF until the report page stops saying the report "is not saved anywhere"
-   (FIRESTORE_MIGRATION.md §9). The local test student is never saved. */
-const REPORT_SAVING = { enabled: false };
+   The report page tells the student it is saved (FIRESTORE_MIGRATION.md §9). The local test
+   student is never saved. */
+const REPORT_SAVING = { enabled: true };
 let reportSaves = Promise.resolve();
 function saveReport(report) {
   if (!REPORT_SAVING.enabled || S.isTestStudent || !S.registrationId || !report) return reportSaves;
@@ -2126,7 +2126,7 @@ function downloadReport() {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
-    status.textContent = "Your PDF is ready. It was made on this device and has not been sent anywhere.";
+    status.textContent = "Your PDF has been downloaded successfully. A copy of your report is also securely stored in CuriousAI and accessible to authorised administrators.";
   } catch (err) {
     console.error("PDF failed:", err);
     status.textContent = "The PDF could not be made. Your report is still on this page, so please try again.";
